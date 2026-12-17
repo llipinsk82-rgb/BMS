@@ -100,3 +100,17 @@ def test_discovery_persists_snapshot_and_preserves_last_on_failure(tmp_path):
             assert row['actual_state']=='running' and not row['source_available'] and row['expected_state']=='running'
             assert store.current(spec.check_id)['state']=='UNKNOWN'
     asyncio.run(run())
+
+
+def test_stopped_guest_usage_is_unknown_not_zero():
+    # Proxmox reports cpu/mem/disk 0 for stopped guests; that is no reading, not 0 %.
+    rows=[{'type':'lxc','node':'fixture-node','vmid':734,'name':'fixture-off','status':'stopped','cpu':0,'mem':0,'maxmem':1024,'disk':0,'maxdisk':4096,'uptime':0},
+          {'type':'qemu','node':'fixture-node','vmid':735,'name':'fixture-vm-off','status':'stopped','cpu':0,'mem':0,'maxmem':2048,'disk':0,'maxdisk':8192,'uptime':0},
+          {'type':'lxc','node':'fixture-node','vmid':736,'name':'fixture-on','status':'running','cpu':0,'mem':10,'maxmem':1024,'disk':20,'maxdisk':4096,'uptime':5}]
+    off,vm,on=machines_from_resources('pve',rows)
+    for m in (off,vm):
+        assert m.metrics['cpu_percent'] is None and m.metrics['memory_used_bytes'] is None
+        assert m.metrics['filesystem_used_bytes'] is None
+    assert off.metrics['memory_capacity_bytes']==1024 and off.metrics['filesystem_capacity_bytes']==4096
+    assert vm.metrics['virtual_disk_capacity_bytes']==8192
+    assert on.metrics['cpu_percent']==0 and on.metrics['memory_used_bytes']==10 and on.metrics['filesystem_used_bytes']==20

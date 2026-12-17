@@ -88,6 +88,9 @@ def machines_from_resources(environment: str, records: list) -> list[Machine]:
             'filesystem_used_bytes':None if kind=='qemu' else _number(row.get('disk')),
             'filesystem_capacity_bytes':None if kind=='qemu' else _number(row.get('maxdisk')),
         }
+        if kind in ('qemu','lxc') and actual!='running':
+            # A guest that is not running has no usage reading; Proxmox reports 0, which is not 0 %.
+            metrics.update(cpu_percent=None,memory_used_bytes=None,filesystem_used_bytes=None,uptime_seconds=None)
         result.append(Machine(identity,node,actual,metrics))
     if len({x.identity.object_id for x in result})!=len(result):
         raise ValueError('duplicate resource ID')
