@@ -88,3 +88,36 @@ def test_policy_validation():
                            IncidentPolicy("host",dependencies=("app",))],{"app","host"})
     with pytest.raises(ValueError):
         validate_policies([IncidentPolicy("app",dependencies=("missing",))],{"app"})
+
+
+def test_queue_limit_preserves_deferred_and_recovery(tmp_path,monkeypatch):
+    monkeypatch.setattr("bms.incidents.QUEUE_LIMIT",1)
+    s=make_store(tmp_path)
+    host=IncidentPolicy("host",failures=1,recoveries=1)
+    app=IncidentPolicy("app",failures=1,recoveries=1)
+    record(s,host,State.CRITICAL,100)
+    record(s,app,State.CRITICAL,101)
+    assert [r["state"] for r in rows(s,"notification_outbox")]==["PENDING","DEFERRED"]
+    with s.connection() as db:
+        db.execute("UPDATE notification_outbox SET state='SENT' WHERE incident_id=1")
+    record(s,app,State.CRITICAL,102)
+    record(s,host,State.OK,103)
+    assert [r["state"] for r in rows(s,"notification_outbox")]==["SENT","PENDING","DEFERRED"]
+    assert rows(s,"notification_outbox")[-1]["event"]=="RECOVERY"
+
+
+def test_late_dependency_and_uncertainty_hold_unsent_open(tmp_path):
+    s=make_store(tmp_path)
+    parent=IncidentPolicy("host",failures=1,recoveries=1)
+    child=IncidentPolicy("app",failures=1,recoveries=1,dependencies=("host",))
+    record(s,child,State.CRITICAL,100)
+    record(s,parent,State.CRITICAL,101)
+    record(s,child,State.CRITICAL,102)
+    assert rows(s,"notification_outbox")[0]["state"]=="HELD"
+    record(s,parent,State.OK,103)
+    record(s,child,State.CRITICAL,104)
+    assert rows(s,"notification_outbox")[0]["state"]=="PENDING"
+    record(s,child,State.UNKNOWN,105)
+    assert rows(s,"notification_outbox")[0]["state"]=="HELD"
+    record(s,child,State.OK,106)
+    assert rows(s,"notification_outbox")[0]["state"]=="CANCELLED"

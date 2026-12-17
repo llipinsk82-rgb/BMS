@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import math
 from .models import Observation, State, validate_id
 
+QUEUE_LIMIT = 1000
+
 SCHEMA = """
 CREATE TABLE incident_tracker (
     check_id TEXT PRIMARY KEY REFERENCES checks(check_id),
@@ -61,15 +63,17 @@ def validate_policies(policies, check_ids):
     if len(result)!=len(policies) or not set(result)<=set(check_ids):
         raise ValueError("invalid incident policy identities")
     # Dependency references are explicit, acyclic, and restricted to configured checks.
+    visited=set()
     def visit(key, path):
         if key in path:
             raise ValueError("cyclic dependency")
-        if key not in result:
+        if key in visited or key not in result:
             return
         for dependency in result[key].dependencies:
             if dependency not in check_ids:
                 raise ValueError("unknown dependency")
             visit(dependency,path|{key})
+        visited.add(key)
     for key in result:
         visit(key,set())
     return result
@@ -81,15 +85,20 @@ def _event(db, incident_id, at, event, state, reason):
 
 
 def _enqueue(db, incident_id, at, event):
-    # One durable item per incident transition. Unsent obsolete opens are cancelled
-    # on recovery. Never silently drop an event when the bounded queue is full.
-    if db.execute("SELECT 1 FROM notification_outbox WHERE incident_id=? AND event=?",
-                  (incident_id,event)).fetchone():
+    # Bound the ready queue without silently losing an incident transition.
+    # Deferred entries are retained as evidence for a later delivery pass.
+    existing = db.execute("SELECT state FROM notification_outbox WHERE incident_id=? AND event=?",
+                          (incident_id,event)).fetchone()
+    if existing and existing[0] not in ("HELD","DEFERRED"):
         return
-    if db.execute("SELECT count(*) FROM notification_outbox WHERE state IN ('PENDING','RETRY','SENDING')").fetchone()[0]>=1000:
-        return
-    db.execute("INSERT INTO notification_outbox(incident_id,event,created_at,next_attempt) VALUES(?,?,?,?)",
-               (incident_id,event,at,at))
+    count=db.execute("SELECT count(*) FROM notification_outbox WHERE state IN ('PENDING','RETRY','SENDING')").fetchone()[0]
+    state="PENDING" if count<QUEUE_LIMIT else "DEFERRED"
+    if existing:
+        db.execute("UPDATE notification_outbox SET state=?,next_attempt=? WHERE incident_id=? AND event=?",
+                   (state,at,incident_id,event))
+    else:
+        db.execute("INSERT INTO notification_outbox(incident_id,event,created_at,state,next_attempt) VALUES(?,?,?,?,?)",
+                   (incident_id,event,at,state,at))
 
 
 def _suppressed(db, policy, now):
@@ -132,6 +141,8 @@ def apply_observation(db, policy: IncidentPolicy, obs: Observation):
                 _event(db,active,now,"CHANGE",state,obs.reason)
         if active and not suppressed:
             _enqueue(db,active,now,"OPEN")
+        elif active:
+            db.execute("UPDATE notification_outbox SET state='HELD' WHERE incident_id=? AND event='OPEN' AND state IN ('PENDING','RETRY','DEFERRED')",(active,))
     elif state==State.OK:
         failures,first=0,None
         recoveries=min(30,recoveries+1)
@@ -142,11 +153,13 @@ def apply_observation(db, policy: IncidentPolicy, obs: Observation):
             if sent and sent[0] in ("SENT","UNCERTAIN","SENDING"):
                 _enqueue(db,active,now,"RECOVERY")
             else:
-                db.execute("UPDATE notification_outbox SET state='CANCELLED' WHERE incident_id=? AND event='OPEN' AND state IN ('PENDING','RETRY')",(active,))
+                db.execute("UPDATE notification_outbox SET state='CANCELLED' WHERE incident_id=? AND event='OPEN' AND state IN ('PENDING','RETRY','DEFERRED','HELD')",(active,))
             active=None
     else:
         # UNKNOWN, STALE, planned offline and maintenance are not recovery.
         failures,recoveries,first=0,0,None
+        if active:
+            db.execute("UPDATE notification_outbox SET state='HELD' WHERE incident_id=? AND event='OPEN' AND state IN ('PENDING','RETRY','DEFERRED')",(active,))
     db.execute("""INSERT INTO incident_tracker VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(check_id) DO UPDATE SET last_observed=excluded.last_observed,
         failures=excluded.failures,recoveries=excluded.recoveries,first_failure=excluded.first_failure,
