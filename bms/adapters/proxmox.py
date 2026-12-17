@@ -97,7 +97,8 @@ def machines_from_resources(environment: str, records: list) -> list[Machine]:
 class ProxmoxClient:
     """Fixed HTTPS origin, explicit CA trust, bounded GET responses and no redirects."""
     def __init__(self, origin: str, token_id: str, token_secret: str, *,
-                 ca_file: str | None = None, timeout: float = 5, transport=None):
+                 ca_file: str | None = None, timeout: float = 5, transport=None,
+                 tls_server_name: str | None = None):
         p=urlsplit(origin)
         if p.scheme!='https' or not p.hostname or p.username or p.password or p.path not in ('','/') or p.query or p.fragment:
             raise ValueError('Proxmox origin must be a bare HTTPS origin')
@@ -105,6 +106,11 @@ class ProxmoxClient:
             raise ValueError('invalid token credentials')
         if type(timeout) not in (float,int) or not 0<timeout<=30:
             raise ValueError('invalid timeout')
+        if tls_server_name is not None and (not isinstance(tls_server_name,str) or not tls_server_name
+                or any(c.isspace() or c in '/:@' for c in tls_server_name)):
+            raise ValueError('invalid TLS server name')
+        # SNI and certificate hostname check use this name; verification is never disabled.
+        self._extensions={'sni_hostname':tls_server_name} if tls_server_name else {}
         context=ssl.create_default_context(cafile=ca_file)
         self._client=httpx.AsyncClient(base_url=origin.rstrip('/')+'/api2/json/',
             headers={'Authorization':f'PVEAPIToken={token_id}={token_secret}'},verify=context,
@@ -116,7 +122,7 @@ class ProxmoxClient:
 
     async def _get(self,path,params=None):
         try:
-            async with self._client.stream('GET',path,params=params) as response:
+            async with self._client.stream('GET',path,params=params,extensions=self._extensions) as response:
                 if response.status_code!=200:
                     raise SourceUnavailable('source_http_error')
                 buf=bytearray()

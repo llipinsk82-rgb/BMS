@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import tomllib
 from urllib.parse import urlsplit
 from .models import validate_id, CheckSpec
@@ -8,6 +9,13 @@ from .incidents import IncidentPolicy
 from .adapters.sentinel import SentinelSettings
 from .delivery import TelegramSettings, WatchdogSettings
 from .panel import PanelSettings
+
+
+def valid_dns_name(value) -> bool:
+    if not isinstance(value, str) or not 0 < len(value) <= 253 or not value.isascii():
+        return False
+    return all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+               for label in value.rstrip(".").split("."))
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +35,9 @@ class ProxmoxSettings:
     backup_timeout: float = 30.0
     backup_stale_after: float = 900.0
     backup_grace_seconds: float = 3600.0
+    # Certificate name to verify when the origin host (e.g. a LAN address) is not in the
+    # certificate. Verification stays on; only the expected name changes.
+    tls_server_name: str | None = None
 
     def __post_init__(self):
         validate_id(self.source_id)
@@ -37,6 +48,8 @@ class ProxmoxSettings:
             raise ValueError("Proxmox origin must be HTTPS")
         if not isinstance(self.token_id, str) or not self.token_id or any(c.isspace() for c in self.token_id):
             raise ValueError("invalid token identity")
+        if self.tls_server_name is not None and not valid_dns_name(self.tls_server_name):
+            raise ValueError("invalid TLS server name")
         if not isinstance(self.token_file, Path) or self.ca_file is not None and not isinstance(self.ca_file, Path):
             raise ValueError("invalid credential or CA path")
         CheckSpec(f"{self.source_id}/discovery", self.source_id, self.interval, self.timeout, self.stale_after)

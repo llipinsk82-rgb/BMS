@@ -37,7 +37,8 @@ def proxmox_probe(store: Store, source: ProxmoxSettings, *, backups: bool = Fals
         try:
             secret = read_secret(source.token_file)
             client = ProxmoxClient(source.origin, source.token_id, secret,
-                ca_file=str(source.ca_file) if source.ca_file else None, timeout=source.timeout)
+                ca_file=str(source.ca_file) if source.ca_file else None, timeout=source.timeout,
+                tls_server_name=source.tls_server_name)
         except (OSError, ValueError):
             now = utc_now()
             store.mark_source_unavailable(source_id, now)

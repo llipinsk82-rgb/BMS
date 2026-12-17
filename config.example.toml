@@ -14,6 +14,8 @@ retention_interval = 3600.0
 # token_id = "monitor@pve!bms"
 # token_file = "/etc/bms/credentials/proxmox.token"
 # ca_file = "/etc/bms/ca/proxmox.pem"
+# Optional: certificate name to verify when origin uses an address not listed in the certificate.
+# tls_server_name = "pve.example.invalid"
 # interval = 60
 # timeout = 10
 # stale_after = 180
