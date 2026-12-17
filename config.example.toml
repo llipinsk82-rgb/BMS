@@ -23,3 +23,11 @@ retention_interval = 3600.0
 # backup_timeout = 30
 # backup_stale_after = 900
 # backup_grace_seconds = 3600
+
+# [[services]]
+# check_id = "example-http"
+# object_id = "example-app"
+# kind = "http"
+# host = "fixture.invalid"
+# url = "https://fixture.invalid/health"
+# expected_text = "healthy"
