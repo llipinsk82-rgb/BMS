@@ -7,6 +7,7 @@ from .services import ServiceSettings
 from .incidents import IncidentPolicy
 from .adapters.sentinel import SentinelSettings
 from .delivery import TelegramSettings, WatchdogSettings
+from .panel import PanelSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +64,7 @@ class Settings:
     sentinel: SentinelSettings | None = None
     telegram: TelegramSettings | None = None
     watchdog: WatchdogSettings | None = None
+    panel: PanelSettings | None = None
 
     def __post_init__(self):
         if type(self.concurrency) is not int or not 1 <= self.concurrency <= 16:
@@ -138,4 +140,10 @@ def load_settings(path: Path) -> Settings:
                     raise ValueError("invalid notification credential path")
                 row[key]=path.parent/Path(row[key])
             data[section]=kind(**row)
+    if "panel" in data:
+        row=data["panel"]
+        if not isinstance(row,dict) or set(row)!={"username","password_file"} or not isinstance(row["password_file"],str) or not row["password_file"].strip():
+            raise ValueError("invalid panel configuration")
+        row["password_file"]=path.parent/Path(row["password_file"])
+        data["panel"]=PanelSettings(**row)
     return Settings(**data)
