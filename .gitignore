@@ -12,3 +12,5 @@ credentials/
 *.key
 config.local.*
 *.bundle
+build/
+*.egg-info/

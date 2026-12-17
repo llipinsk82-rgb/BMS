@@ -5,6 +5,7 @@ import stat
 from .adapters.proxmox import ProxmoxClient
 from .config import Settings, ProxmoxSettings
 from .discovery import ProxmoxDiscovery
+from .backup_poll import BackupPoll
 from .models import CheckSpec, Observation, State, utc_now
 from .scheduler import Scheduler
 from .storage import Store
@@ -28,7 +29,8 @@ def read_secret(path: Path) -> str:
         os.close(fd)
 
 
-def proxmox_probe(store: Store, source: ProxmoxSettings):
+def proxmox_probe(store: Store, source: ProxmoxSettings, *, backups: bool = False):
+    source_id = f"{source.source_id}/backups" if backups else source.source_id
     async def probe():
         try:
             secret = read_secret(source.token_file)
@@ -36,10 +38,12 @@ def proxmox_probe(store: Store, source: ProxmoxSettings):
                 ca_file=str(source.ca_file) if source.ca_file else None, timeout=source.timeout)
         except (OSError, ValueError):
             now = utc_now()
-            store.mark_source_unavailable(source.source_id, now)
+            store.mark_source_unavailable(source_id, now)
             return Observation(State.UNKNOWN, "source_credentials_unavailable", observed_at=now)
         async with client:
-            return await ProxmoxDiscovery(store, source.source_id, client)()
+            if backups:
+                return await BackupPoll(store, source_id, client, source.backup_timezone, source.backup_grace_seconds)()
+            return await ProxmoxDiscovery(store, source_id, client)()
     return probe
 
 
@@ -49,4 +53,8 @@ def build_scheduler(settings: Settings, store: Store) -> Scheduler:
         checks.append((CheckSpec(f"{source.source_id}/discovery", source.source_id,
                                 source.interval, source.timeout, source.stale_after),
                        proxmox_probe(store, source)))
+        if source.backup_enabled:
+            checks.append((CheckSpec(f"{source.source_id}/backups", source.source_id,
+                                    source.backup_interval, source.backup_timeout, source.backup_stale_after),
+                           proxmox_probe(store, source, backups=True)))
     return Scheduler(settings, store, checks)

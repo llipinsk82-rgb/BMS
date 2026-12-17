@@ -5,7 +5,7 @@ import sqlite3
 
 from .models import CheckSpec, Observation, State, utc_now, validate_id
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class Store:
@@ -53,6 +53,16 @@ class Store:
                 ALTER TABLE inventory ADD COLUMN actual_state TEXT;
                 ALTER TABLE inventory ADD COLUMN metrics TEXT NOT NULL DEFAULT '{}';
                 PRAGMA user_version=3;
+                COMMIT;
+                """)
+                version = 3
+            if version == 3:
+                db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE backup_snapshot (source_id TEXT NOT NULL, plan_id TEXT NOT NULL,
+                    vmid INTEGER NOT NULL, observed_at REAL NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY(source_id,plan_id,vmid));
+                PRAGMA user_version=4;
                 COMMIT;
                 """)
 
@@ -186,3 +196,58 @@ class Store:
         for row in rows:
             row["metrics"] = json.loads(row["metrics"])
         return rows
+
+    def apply_backup_snapshot(self, source_id: str, rows: list[dict], observed_at: float) -> bool:
+        from .inventory import validate_timestamp
+        validate_id(source_id)
+        validate_timestamp(observed_at)
+        if len(rows) > 10000:
+            raise ValueError("too many backup targets")
+        data = []
+        keys = set()
+        for row in rows:
+            plan, vmid = row["plan_id"], row["vmid"]
+            validate_id(plan)
+            if type(vmid) is not int or not 0 <= vmid <= 999999999 or (plan, vmid) in keys:
+                raise ValueError("invalid or duplicate backup target")
+            keys.add((plan, vmid))
+            Observation(State(row["state"]), row["reason"], observed_at=observed_at)
+            payload = json.dumps(row, allow_nan=False, sort_keys=True)
+            if len(payload) > 8192:
+                raise ValueError("backup observation too large")
+            data.append((source_id, plan, vmid, observed_at, payload))
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute("SELECT last_attempt FROM source_state WHERE source_id=?", (source_id,)).fetchone()
+            if prior and observed_at <= prior[0]:
+                return False
+            db.execute("DELETE FROM backup_snapshot WHERE source_id=?", (source_id,))
+            db.executemany("INSERT INTO backup_snapshot VALUES (?,?,?,?,?)", data)
+            db.execute("""INSERT INTO source_state VALUES (?,?,?,1)
+                ON CONFLICT(source_id) DO UPDATE SET last_attempt=excluded.last_attempt,
+                last_success=excluded.last_success,available=1""", (source_id,observed_at,observed_at))
+        return True
+
+    def backups(self, source_id: str, now: float | None = None) -> list[dict]:
+        now = utc_now() if now is None else now
+        with self.connection() as db:
+            rows = db.execute("""SELECT b.payload,b.observed_at,s.available,s.last_attempt,c.stale_after
+                FROM backup_snapshot b JOIN source_state s USING(source_id)
+                LEFT JOIN checks c ON c.check_id=b.source_id
+                WHERE b.source_id=? ORDER BY b.plan_id,b.vmid""", (source_id,)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(json.loads(row[0]), observed_at=row[1], source_available=bool(row[2]),
+                        source_last_attempt=row[3])
+            item.update(last_state=item['state'], last_reason=item['reason'])
+            if not row[2]:
+                item.update(state=State.UNKNOWN.value, reason='backup_source_unavailable')
+            elif now < row[1] or row[4] is not None and now-row[1] >= row[4]:
+                item.update(state=State.STALE.value, reason='backup_observation_stale')
+            if item['state'] in (State.UNKNOWN.value, State.STALE.value) and (not row[2] or item['state'] == State.STALE.value):
+                for field in ('job_outcome', 'archive', 'integrity', 'restore'):
+                    if field in item:
+                        item[f'last_{field}'] = item[field]
+                        item[field] = 'UNKNOWN'
+            result.append(item)
+        return result

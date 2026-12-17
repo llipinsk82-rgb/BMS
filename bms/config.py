@@ -15,6 +15,12 @@ class ProxmoxSettings:
     interval: float = 60.0
     timeout: float = 10.0
     stale_after: float = 180.0
+    backup_enabled: bool = False
+    backup_timezone: str | None = None
+    backup_interval: float = 300.0
+    backup_timeout: float = 30.0
+    backup_stale_after: float = 900.0
+    backup_grace_seconds: float = 3600.0
 
     def __post_init__(self):
         validate_id(self.source_id)
@@ -30,6 +36,12 @@ class ProxmoxSettings:
         CheckSpec(f"{self.source_id}/discovery", self.source_id, self.interval, self.timeout, self.stale_after)
         if self.timeout > 30:
             raise ValueError("source timeout exceeds limit")
+        if type(self.backup_enabled) is not bool or (self.backup_timezone is not None and (not isinstance(self.backup_timezone, str) or not self.backup_timezone)):
+            raise ValueError("invalid backup configuration")
+        CheckSpec(f"{self.source_id}/backups", self.source_id, self.backup_interval,
+                  self.backup_timeout, self.backup_stale_after)
+        if self.backup_timeout > 120 or type(self.backup_grace_seconds) not in (int, float) or not 0 <= self.backup_grace_seconds <= 604800:
+            raise ValueError("invalid backup timeout or grace period")
 
 
 @dataclass(frozen=True, slots=True)
