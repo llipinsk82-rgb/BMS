@@ -143,6 +143,10 @@ class ProxmoxClient:
     async def backup_tasks(self,node: str):
         return await self._get(f'nodes/{_segment(node)}/tasks',{'typefilter':'vzdump','limit':TASK_LIMIT})
 
+    async def permissions(self):
+        """Effective privileges of this token (read-only introspection)."""
+        return await self._get('access/permissions')
+
     async def task_log_head(self,node: str,upid: str):
         """First log line of one task (Sys.Audit); identifies the vzdump command a scheduler ran."""
         if not isinstance(upid,str) or not _UPID.fullmatch(upid):
@@ -158,3 +162,15 @@ class ProxmoxClient:
         if type(vmid) is not int or not 100 <= vmid <= 999999999:
             raise ValueError("invalid VMID")
         return await self._get(f"nodes/{_segment(node)}/qemu/{vmid}/agent/get-fsinfo")
+
+
+def has_privilege(permissions, path: str, privilege: str) -> bool:
+    """Privilege on a path from /access/permissions; the most specific listed ancestor decides."""
+    if not isinstance(permissions, dict):
+        return False
+    parts = path.strip('/').split('/') if path.strip('/') else []
+    for depth in range(len(parts), -1, -1):
+        entry = permissions.get('/' + '/'.join(parts[:depth]))
+        if isinstance(entry, dict):
+            return entry.get(privilege) in (1, True)
+    return False

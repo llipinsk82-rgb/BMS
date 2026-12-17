@@ -63,7 +63,10 @@ def test_plan_states(kwargs, expected):
     assert (obs.state, obs.reason) == expected
 
 
-def poll(tmp_path, tasks, logs, *, now, jobs=None, catalog=None, limit_reads=None):
+FULL = {'/': {'Datastore.Audit': 1, 'Datastore.AllocateSpace': 1, 'VM.Audit': 1, 'VM.Backup': 1}}
+
+
+def poll(tmp_path, tasks, logs, *, now, jobs=None, catalog=None, permissions=FULL):
     requests = []
     def handler(request):
         path = request.url.path
@@ -74,6 +77,8 @@ def poll(tmp_path, tasks, logs, *, now, jobs=None, catalog=None, limit_reads=Non
                 dict(id='fixture-off', vmid='732', node='fixture-node', storage='fixture-storage', schedule='03:45', enabled=0)]})
         if path.endswith('/tasks'):
             return httpx.Response(200, json={'data': tasks})
+        if path.endswith('/access/permissions'):
+            return httpx.Response(200, json={'data': permissions}) if permissions is not None else httpx.Response(500)
         if path.endswith('/log'):
             upid = path.split('/tasks/', 1)[1][:-len('/log')]
             if upid not in logs: return httpx.Response(500)
@@ -174,3 +179,25 @@ def test_panel_separates_automation_rows_and_source_loss(tmp_path):
     store.mark_source_unavailable('fixture/backups', DUE + 7300)
     assert {(r['display_state'], r['display_reason']) for r in get_automation(sched, DUE + 7300)} == {
         (State.UNKNOWN, 'backup_source_unavailable')}
+
+
+AUDITOR = {'/': {'Datastore.Audit': 1, 'Sys.Audit': 1, 'VM.Audit': 1}}
+
+
+def test_filtered_catalog_without_privileges_is_unknown_not_missing(tmp_path):
+    # Proxmox hides backup volumes from tokens without Datastore.AllocateSpace + VM.Backup,
+    # so an empty listing proves nothing.
+    obs, store, requests = poll(tmp_path, [task(UP1)], {UP1: SCHEDULED}, now=DUE + 7200, catalog=[], permissions=AUDITOR)
+    job = {r['plan_id']: r for r in store.backups('fixture/backups', now=DUE + 7200)}['fixture-job']
+    assert job['state'] == State.UNKNOWN and job['reason'] == 'backup_catalog_not_permitted'
+    assert job['archive'] == 'UNKNOWN' and job['automation_state'] == State.OK
+    assert not any('/content' in path for _, path in requests)
+    granted = {'/storage/fixture-storage': {'Datastore.AllocateSpace': 1}, '/vms/731': {'VM.Backup': 1}, **AUDITOR}
+    (tmp_path / 'g').mkdir()
+    _, store, _ = poll(tmp_path / 'g', [task(UP1)], {UP1: SCHEDULED}, now=DUE + 7200, catalog=[], permissions=granted)
+    job = {r['plan_id']: r for r in store.backups('fixture/backups', now=DUE + 7200)}['fixture-job']
+    assert job['reason'] == 'backup_archive_missing'
+    (tmp_path / 'n').mkdir()
+    _, store, _ = poll(tmp_path / 'n', [task(UP1)], {UP1: SCHEDULED}, now=DUE + 7200, catalog=[], permissions=None)
+    job = {r['plan_id']: r for r in store.backups('fixture/backups', now=DUE + 7200)}['fixture-job']
+    assert job['reason'] == 'backup_catalog_not_permitted'

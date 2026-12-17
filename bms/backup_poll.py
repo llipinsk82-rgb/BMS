@@ -3,14 +3,20 @@ import asyncio
 from dataclasses import asdict
 from .adapters.backup_inventory import (latest_archive, matched_job_history, scheduled_run_matches,
                                         target_due, targets_from_jobs, vzdump_command)
-from .adapters.proxmox import TASK_LIMIT, SourceUnavailable
+from .adapters.proxmox import TASK_LIMIT, SourceUnavailable, has_privilege
 from .automation import vzdump_plan_state
 from .backups import BackupAssessment
 from .inventory import validate_timestamp
 from .models import Observation, State, utc_now
 
 
-def evaluate_target(target, catalog, tasks, *, now, timezone, grace):
+def catalog_visible(permissions, target):
+    """Proxmox lists a backup volume only to users with these privileges; otherwise it is hidden."""
+    return (has_privilege(permissions, f'/storage/{target.storage}', 'Datastore.AllocateSpace')
+            and has_privilege(permissions, f'/vms/{target.vmid}', 'VM.Backup'))
+
+
+def evaluate_target(target, catalog, tasks, *, now, timezone, grace, catalog_reason='backup_catalog_unavailable'):
     """Evaluate independent catalog and explicitly matched task evidence."""
     due = target_due(target, now, timezone)
     archive_at = None
@@ -59,7 +65,7 @@ def evaluate_target(target, catalog, tasks, *, now, timezone, grace):
     if due is None:
         return result(State.UNKNOWN, 'backup_schedule_unknown')
     if archive == 'UNKNOWN':
-        return result(State.UNKNOWN, 'backup_catalog_unavailable')
+        return result(State.UNKNOWN, catalog_reason)
     overdue = now >= due + grace
     if overdue and (archive_at is None or archive_at < due):
         if job == 'RUNNING':
@@ -134,9 +140,15 @@ class BackupPoll:
             nodes = sorted({t.node for t in targets})
             if len(groups) + len(nodes) > 32:
                 raise ValueError('too many backup endpoints')
+            try:
+                permissions = await self.client.permissions()
+            except (SourceUnavailable, ValueError):
+                permissions = None
+            visible = {t: catalog_visible(permissions, t) for t in targets}
             catalogs = {}
             for node, storage in groups:
-                catalogs[node, storage] = await self._read(self.client.backup_catalog, node, storage)
+                if any(visible[t] for t in targets if (t.node, t.storage) == (node, storage)):
+                    catalogs[node, storage] = await self._read(self.client.backup_catalog, node, storage)
             tasks = {}
             for node in nodes:
                 tasks[node] = await self._read(self.client.backup_tasks, node)
@@ -156,8 +168,10 @@ class BackupPoll:
                 runs, complete = await self._attribute(target, plan_guests, tasks[target.node], now, reads,
                                                        attributed_upids, unresolved_upids, ambiguous)
                 evidence = runs if complete or runs else None
-                row = evaluate_target(target, catalogs[target.node, target.storage], evidence,
-                                      now=now, timezone=self.timezone, grace=self.grace)
+                # An empty listing without the listing privileges proves nothing: never MISSING.
+                row = evaluate_target(target, catalogs.get((target.node, target.storage)) if visible[target] else None,
+                                      evidence, now=now, timezone=self.timezone, grace=self.grace,
+                                      catalog_reason='backup_catalog_unavailable' if visible[target] else 'backup_catalog_not_permitted')
                 due = row['due_at']
                 if ambiguous and target.enabled:
                     automation = Observation(State.UNKNOWN, 'automation_attribution_ambiguous', observed_at=now)
