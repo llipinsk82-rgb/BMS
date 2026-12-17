@@ -6,6 +6,7 @@ from .models import validate_id, CheckSpec
 from .services import ServiceSettings
 from .incidents import IncidentPolicy
 from .adapters.sentinel import SentinelSettings
+from .delivery import TelegramSettings, WatchdogSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +61,8 @@ class Settings:
     services: tuple[ServiceSettings, ...] = ()
     incidents: tuple[IncidentPolicy, ...] = ()
     sentinel: SentinelSettings | None = None
+    telegram: TelegramSettings | None = None
+    watchdog: WatchdogSettings | None = None
 
     def __post_init__(self):
         if type(self.concurrency) is not int or not 1 <= self.concurrency <= 16:
@@ -125,4 +128,14 @@ def load_settings(path: Path) -> Settings:
                     raise ValueError("invalid Sentinel file path")
                 source[key]=path.parent/Path(source[key])
         data["sentinel"]=SentinelSettings(**source)
+    for section,kind,paths in (("telegram",TelegramSettings,("token_file","chat_id_file")),("watchdog",WatchdogSettings,("ping_id_file",))):
+        if section in data:
+            row=data[section]
+            if not isinstance(row,dict) or set(row)-set(kind.__dataclass_fields__):
+                raise ValueError("invalid notification configuration")
+            for key in paths:
+                if not isinstance(row.get(key),str) or not row[key].strip():
+                    raise ValueError("invalid notification credential path")
+                row[key]=path.parent/Path(row[key])
+            data[section]=kind(**row)
     return Settings(**data)

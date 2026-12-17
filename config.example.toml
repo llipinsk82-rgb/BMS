@@ -45,3 +45,10 @@ retention_interval = 3600.0
 # token_file = "credentials/sentinel-token"
 # expected_online = []
 # expected_offline = []
+
+# [telegram]
+# token_file = "credentials/telegram-token"
+# chat_id_file = "credentials/telegram-chat-id"
+# [watchdog]
+# ping_id_file = "credentials/watchdog-id"
+# interval = 60
