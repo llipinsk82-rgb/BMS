@@ -38,3 +38,10 @@ retention_interval = 3600.0
 # recoveries = 2
 # dependencies = []
 # maintenance_until = 0
+
+# [sentinel]
+# source_id = "example-sentinel"
+# origin = "https://fixture.invalid"
+# token_file = "credentials/sentinel-token"
+# expected_online = []
+# expected_offline = []

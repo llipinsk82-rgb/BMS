@@ -7,7 +7,7 @@ from .models import CheckSpec, Observation, State, utc_now, validate_id
 
 from .incidents import SCHEMA as INCIDENT_SCHEMA, apply_observation
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 class Store:
@@ -71,6 +71,16 @@ class Store:
                 version = 4
             if version == 4:
                 db.executescript("BEGIN IMMEDIATE;\n"+INCIDENT_SCHEMA+"\nPRAGMA user_version=5;\nCOMMIT;")
+
+                version = 5
+            if version == 5:
+                db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE agent_snapshot (source_id TEXT NOT NULL, host_id TEXT NOT NULL,
+                    observed_at REAL NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(source_id,host_id));
+                PRAGMA user_version=6;
+                COMMIT;
+                """)
 
     @contextmanager
     def connection(self):
@@ -263,3 +273,34 @@ class Store:
                         item[field] = 'UNKNOWN'
             result.append(item)
         return result
+
+    def apply_agent_snapshot(self,source_id,rows,observed_at):
+        from .inventory import validate_timestamp
+        validate_id(source_id)
+        validate_timestamp(observed_at)
+        if len(rows)>1000 or len({r["host_id"] for r in rows})!=len(rows):
+            raise ValueError("invalid agent snapshot")
+        data=[]
+        for row in rows:
+            validate_id(row["host_id"])
+            payload=json.dumps(row,allow_nan=False,sort_keys=True)
+            if len(payload)>2048:
+                raise ValueError("agent snapshot too large")
+            data.append((source_id,row["host_id"],observed_at,payload))
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            previous=db.execute("SELECT last_attempt FROM source_state WHERE source_id=?",(source_id,)).fetchone()
+            if previous and observed_at<=previous[0]:
+                return False
+            db.execute("DELETE FROM agent_snapshot WHERE source_id=?",(source_id,))
+            db.executemany("INSERT INTO agent_snapshot VALUES(?,?,?,?)",data)
+            db.execute("""INSERT INTO source_state VALUES(?,?,?,1)
+                ON CONFLICT(source_id) DO UPDATE SET last_attempt=excluded.last_attempt,
+                last_success=excluded.last_success,available=1""",(source_id,observed_at,observed_at))
+        return True
+
+    def agents(self,source_id):
+        with self.connection() as db:
+            rows=db.execute("""SELECT a.payload,a.observed_at,s.available FROM agent_snapshot a
+                JOIN source_state s USING(source_id) WHERE a.source_id=? ORDER BY a.host_id""",(source_id,)).fetchall()
+        return [dict(json.loads(r[0]),observed_at=r[1],source_available=bool(r[2])) for r in rows]

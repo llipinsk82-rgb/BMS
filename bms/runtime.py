@@ -10,6 +10,7 @@ from .models import CheckSpec, Observation, State, utc_now
 from .scheduler import Scheduler
 from .storage import Store
 from .services import probe_service
+from .adapters.sentinel import SentinelPoll
 
 
 def read_secret(path: Path) -> str:
@@ -62,4 +63,14 @@ def build_scheduler(settings: Settings, store: Store) -> Scheduler:
         async def probe(config=service):
             return await probe_service(config)
         checks.append((service.spec(), probe))
+    if (sentinel := settings.sentinel) is not None:
+        async def poll_sentinel():
+            try:
+                token=read_secret(sentinel.token_file)
+            except (OSError,ValueError):
+                now=utc_now()
+                store.mark_source_unavailable(sentinel.source_id,now)
+                return Observation(State.UNKNOWN,"source_credentials_unavailable",observed_at=now)
+            return await SentinelPoll(store,sentinel,token)()
+        checks.append((sentinel.spec(),poll_sentinel))
     return Scheduler(settings, store, checks)

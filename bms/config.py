@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from .models import validate_id, CheckSpec
 from .services import ServiceSettings
 from .incidents import IncidentPolicy
+from .adapters.sentinel import SentinelSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +59,7 @@ class Settings:
     proxmox: ProxmoxSettings | None = None
     services: tuple[ServiceSettings, ...] = ()
     incidents: tuple[IncidentPolicy, ...] = ()
+    sentinel: SentinelSettings | None = None
 
     def __post_init__(self):
         if type(self.concurrency) is not int or not 1 <= self.concurrency <= 16:
@@ -113,4 +115,14 @@ def load_settings(path: Path) -> Settings:
         if not isinstance(rows,list) or len(rows)>256 or any(not isinstance(row,dict) or set(row)-set(IncidentPolicy.__dataclass_fields__) for row in rows):
             raise ValueError("invalid incident policies")
         data["incidents"]=tuple(IncidentPolicy(**row) for row in rows)
+    if "sentinel" in data:
+        source=data["sentinel"]
+        if not isinstance(source,dict) or set(source)-set(SentinelSettings.__dataclass_fields__):
+            raise ValueError("invalid Sentinel configuration")
+        for key in ("token_file","ca_file"):
+            if key in source:
+                if not isinstance(source[key],str) or not source[key].strip():
+                    raise ValueError("invalid Sentinel file path")
+                source[key]=path.parent/Path(source[key])
+        data["sentinel"]=SentinelSettings(**source)
     return Settings(**data)
