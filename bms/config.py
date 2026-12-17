@@ -4,6 +4,7 @@ import tomllib
 from urllib.parse import urlsplit
 from .models import validate_id, CheckSpec
 from .services import ServiceSettings
+from .incidents import IncidentPolicy
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +57,7 @@ class Settings:
     retention_interval: float = 3600.0
     proxmox: ProxmoxSettings | None = None
     services: tuple[ServiceSettings, ...] = ()
+    incidents: tuple[IncidentPolicy, ...] = ()
 
     def __post_init__(self):
         if type(self.concurrency) is not int or not 1 <= self.concurrency <= 16:
@@ -106,4 +108,9 @@ def load_settings(path: Path) -> Settings:
             if "ca_file" in row:
                 row["ca_file"] = path.parent / Path(row["ca_file"])
         data["services"] = tuple(ServiceSettings(**row) for row in rows)
+    if "incidents" in data:
+        rows=data["incidents"]
+        if not isinstance(rows,list) or len(rows)>256 or any(not isinstance(row,dict) or set(row)-set(IncidentPolicy.__dataclass_fields__) for row in rows):
+            raise ValueError("invalid incident policies")
+        data["incidents"]=tuple(IncidentPolicy(**row) for row in rows)
     return Settings(**data)

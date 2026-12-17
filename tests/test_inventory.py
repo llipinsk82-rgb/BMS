@@ -24,7 +24,7 @@ def test_migration_preserves_v1_state(tmp_path):
     s=Store(p)
     assert s.current('a',101)['state']=='OK'
     with s.connection() as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0]==4
+        assert db.execute('PRAGMA user_version').fetchone()[0]==5
         assert db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
     assert Store(p).inventory('pve')==[]
 

@@ -7,6 +7,7 @@ import time
 from .config import Settings
 from .models import CheckSpec, Observation, State, utc_now
 from .storage import Store
+from .incidents import validate_policies
 
 Probe = Callable[[], Awaitable[Observation]]
 log = logging.getLogger(__name__)
@@ -20,6 +21,7 @@ class Scheduler:
         self.checks = {spec.check_id: (spec, probe) for spec, probe in checks}
         if len(self.checks) != len(checks):
             raise ValueError("duplicate check ID")
+        self.incident_policies = validate_policies(settings.incidents, set(self.checks))
         for spec, _ in checks:
             store.register(spec)
         self.tasks: dict[str, asyncio.Task] = {}
@@ -46,7 +48,11 @@ class Scheduler:
             # Never log exception messages or credentials from remote adapters.
             log.warning("Probe %s failed (%s)", spec.check_id, type(exc).__name__)
             obs = Observation(State.UNKNOWN, "probe_error")
-        self.store.record(spec.check_id, obs)
+        policy = self.incident_policies.get(spec.check_id)
+        if policy is None:
+            self.store.record(spec.check_id, obs)
+        else:
+            self.store.record(spec.check_id, obs, incident_policy=policy)
 
     async def tick(self):
         now = time.monotonic()
