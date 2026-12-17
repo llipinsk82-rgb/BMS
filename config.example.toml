@@ -52,3 +52,7 @@ retention_interval = 3600.0
 # [watchdog]
 # ping_id_file = "credentials/watchdog-id"
 # interval = 60
+
+# [panel]
+# username = "operator"
+# password_file = "credentials/panel-password"

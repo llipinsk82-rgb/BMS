@@ -89,7 +89,11 @@ class Scheduler:
             raise RuntimeError("scheduler already running")
         self.running = True
         self.failed = False
-        self.stop_event.clear()
+        # A scheduler restart may run in a new asyncio event loop.
+        self.stop_event = asyncio.Event()
+        self.last_write_monotonic = None
+        self.next_retention = 0.0
+        self.due = {key: 0.0 for key in self.checks}
         try:
             while not self.stop_event.is_set():
                 await self.tick()
