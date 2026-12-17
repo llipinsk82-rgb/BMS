@@ -45,7 +45,8 @@ def proxmox_probe(store: Store, source: ProxmoxSettings, *, backups: bool = Fals
         async with client:
             if backups:
                 return await BackupPoll(store, source_id, client, source.backup_timezone, source.backup_grace_seconds)()
-            return await ProxmoxDiscovery(store, source_id, client)()
+            return await ProxmoxDiscovery(store, source_id, client,
+                guest_fs_timeout=min(2.0, source.timeout / 4) if source.guest_filesystem_enabled else 0)()
     return probe
 
 
