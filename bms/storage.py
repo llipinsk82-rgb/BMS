@@ -5,7 +5,9 @@ import sqlite3
 
 from .models import CheckSpec, Observation, State, utc_now, validate_id
 
-SCHEMA_VERSION = 4
+from .incidents import SCHEMA as INCIDENT_SCHEMA, apply_observation
+
+SCHEMA_VERSION = 5
 
 
 class Store:
@@ -66,6 +68,10 @@ class Store:
                 COMMIT;
                 """)
 
+                version = 4
+            if version == 4:
+                db.executescript("BEGIN IMMEDIATE;\n"+INCIDENT_SCHEMA+"\nPRAGMA user_version=5;\nCOMMIT;")
+
     @contextmanager
     def connection(self):
         db = sqlite3.connect(self.path, timeout=2.0)
@@ -87,7 +93,7 @@ class Store:
                 timeout=excluded.timeout, stale_after=excluded.stale_after""",
                 (spec.check_id, spec.object_id, spec.interval, spec.timeout, spec.stale_after))
 
-    def record(self, check_id: str, observation: Observation) -> None:
+    def record(self, check_id: str, observation: Observation, *, incident_policy=None) -> None:
         values = (check_id, observation.state.value, observation.reason,
                   observation.observed_at, json.dumps(observation.metrics, allow_nan=False, sort_keys=True))
         with self.connection() as db:
@@ -96,6 +102,12 @@ class Store:
                 ON CONFLICT(check_id) DO UPDATE SET state=excluded.state, reason=excluded.reason,
                 observed_at=excluded.observed_at, metrics=excluded.metrics
                 WHERE excluded.observed_at >= current_state.observed_at""", values)
+            if incident_policy is not None:
+                if incident_policy.check_id != check_id:
+                    raise ValueError("incident policy/check mismatch")
+                current = db.execute("SELECT observed_at FROM current_state WHERE check_id=?", (check_id,)).fetchone()
+                if current[0] == observation.observed_at:
+                    apply_observation(db, incident_policy, observation)
 
     def current(self, check_id: str, now: float | None = None) -> dict:
         now = utc_now() if now is None else now

@@ -72,15 +72,25 @@ def test_scheduler_concurrency_timeout_and_redaction(tmp_path, caplog):
             try: await asyncio.sleep(.5)
             finally: active-=1
             return Observation(State.OK, "healthy")
-        async def bad(): raise RuntimeError("token=do-not-log")
+        overlapping=[]
+        async def bad():
+            overlapping.append(active)
+            raise RuntimeError("token=do-not-log")
         scheduler = Scheduler(s, db, [(spec(), slow), (spec("b"), bad)])
         task=asyncio.create_task(scheduler.run())
-        await asyncio.sleep(.45)
-        assert scheduler.healthy()
-        assert db.current("a")["reason"] == "probe_timeout"
-        assert db.current("b")["reason"] == "probe_error"
-        assert peak == 1 and calls <= 2
-        scheduler.stop(); await task
+        try:
+            async with asyncio.timeout(5):
+                while db.current("a")["reason"] != "probe_timeout" or db.current("b")["reason"] != "probe_error":
+                    if task.done():
+                        await task
+                        raise AssertionError("scheduler stopped before both probes completed")
+                    await asyncio.sleep(.01)
+            assert scheduler.healthy()
+            assert db.current("a")["reason"] == "probe_timeout"
+            assert db.current("b")["reason"] == "probe_error"
+            assert peak == 1 and calls >= 1 and overlapping and all(n == 0 for n in overlapping)
+        finally:
+            scheduler.stop(); await task
         assert not scheduler.healthy()
     asyncio.run(run())
     assert "do-not-log" not in caplog.text

@@ -31,3 +31,10 @@ retention_interval = 3600.0
 # host = "fixture.invalid"
 # url = "https://fixture.invalid/health"
 # expected_text = "healthy"
+
+# [[incidents]]
+# check_id = "example-http"
+# failures = 3
+# recoveries = 2
+# dependencies = []
+# maintenance_until = 0
