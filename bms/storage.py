@@ -113,13 +113,19 @@ class Store:
             os.fchmod(descriptor, 0o600)
             os.close(descriptor)
             descriptor = -1
-            with self.connection() as source, sqlite3.connect(temporary) as destination:
-                source.backup(destination)
+            # sqlite3.Connection as a context manager only commits/rolls back;
+            # close the destination explicitly before fsync and os.replace.
+            destination = sqlite3.connect(temporary)
+            try:
+                with self.connection() as source:
+                    source.backup(destination)
                 if destination.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise sqlite3.DatabaseError("backup integrity check failed")
                 version = destination.execute("PRAGMA user_version").fetchone()[0]
                 if version != SCHEMA_VERSION:
                     raise sqlite3.DatabaseError("backup schema version mismatch")
+            finally:
+                destination.close()
             with temporary.open("rb") as stream:
                 os.fsync(stream.fileno())
             os.replace(temporary, target)

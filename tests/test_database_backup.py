@@ -49,6 +49,29 @@ def test_backup_refuses_overwrite_symlink_and_public_file(tmp_path):
         verify_database(target)
 
 
+def test_backup_closes_every_connection_before_publishing(tmp_path, monkeypatch):
+    source = Store(tmp_path / "live.sqlite3")
+    opened = []
+    real_connect = sqlite3.connect
+    real_replace = os.replace
+
+    def tracking_connect(*args, **kwargs):
+        connection = real_connect(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    def checked_replace(*args, **kwargs):
+        for connection in opened:
+            with pytest.raises(sqlite3.ProgrammingError):
+                connection.execute("SELECT 1")
+        return real_replace(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", tracking_connect)
+    monkeypatch.setattr(os, "replace", checked_replace)
+    source.backup(tmp_path / "backup.sqlite3")
+    assert len(opened) == 2
+
+
 def test_verify_detects_corrupt_or_wrong_schema(tmp_path):
     corrupt = tmp_path / "corrupt.sqlite3"
     corrupt.write_bytes(b"not sqlite")
