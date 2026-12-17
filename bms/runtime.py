@@ -9,6 +9,7 @@ from .backup_poll import BackupPoll
 from .models import CheckSpec, Observation, State, utc_now
 from .scheduler import Scheduler
 from .storage import Store
+from .services import probe_service
 
 
 def read_secret(path: Path) -> str:
@@ -57,4 +58,8 @@ def build_scheduler(settings: Settings, store: Store) -> Scheduler:
             checks.append((CheckSpec(f"{source.source_id}/backups", source.source_id,
                                     source.backup_interval, source.backup_timeout, source.backup_stale_after),
                            proxmox_probe(store, source, backups=True)))
+    for service in settings.services:
+        async def probe(config=service):
+            return await probe_service(config)
+        checks.append((service.spec(), probe))
     return Scheduler(settings, store, checks)

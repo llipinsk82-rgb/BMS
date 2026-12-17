@@ -3,6 +3,7 @@ from pathlib import Path
 import tomllib
 from urllib.parse import urlsplit
 from .models import validate_id, CheckSpec
+from .services import ServiceSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +55,7 @@ class Settings:
     sample_limit_per_check: int = 25000
     retention_interval: float = 3600.0
     proxmox: ProxmoxSettings | None = None
+    services: tuple[ServiceSettings, ...] = ()
 
     def __post_init__(self):
         if type(self.concurrency) is not int or not 1 <= self.concurrency <= 16:
@@ -94,4 +96,14 @@ def load_settings(path: Path) -> Settings:
                     raise ValueError("invalid source file path")
                 source[key] = path.parent / Path(source[key])
         data["proxmox"] = ProxmoxSettings(**source)
+    if "services" in data:
+        rows = data["services"]
+        if not isinstance(rows, list) or len(rows)>256:
+            raise ValueError("invalid services configuration")
+        for row in rows:
+            if not isinstance(row, dict) or set(row)-set(ServiceSettings.__dataclass_fields__):
+                raise ValueError("unknown service configuration keys")
+            if "ca_file" in row:
+                row["ca_file"] = path.parent / Path(row["ca_file"])
+        data["services"] = tuple(ServiceSettings(**row) for row in rows)
     return Settings(**data)
