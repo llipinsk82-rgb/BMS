@@ -9,7 +9,7 @@ import ssl
 from urllib.parse import urlsplit
 
 import httpx
-from .models import CheckSpec, Observation, State, utc_now, validate_id
+from ..models import CheckSpec, Observation, State, utc_now, validate_id
 
 
 @dataclass(frozen=True, slots=True)
