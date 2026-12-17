@@ -1,0 +1,107 @@
+import asyncio
+from collections.abc import Awaitable, Callable
+import logging
+import random
+import time
+
+from .config import Settings
+from .models import CheckSpec, Observation, State, utc_now
+from .storage import Store
+
+Probe = Callable[[], Awaitable[Observation]]
+log = logging.getLogger(__name__)
+
+
+class Scheduler:
+    """One bounded async scheduler. No worker shell, remote mutations or duplicate check executions."""
+
+    def __init__(self, settings: Settings, store: Store, checks: list[tuple[CheckSpec, Probe]]):
+        self.settings, self.store = settings, store
+        self.checks = {spec.check_id: (spec, probe) for spec, probe in checks}
+        if len(self.checks) != len(checks):
+            raise ValueError("duplicate check ID")
+        for spec, _ in checks:
+            store.register(spec)
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.started: dict[str, float] = {}
+        self.due = {key: 0.0 for key in self.checks}
+        self.stop_event = asyncio.Event()
+        self.last_write_monotonic: float | None = None
+        self.running = False
+        self.failed = False
+        self.next_retention = 0.0
+
+    async def _execute(self, spec: CheckSpec, probe: Probe):
+        try:
+            obs = await asyncio.wait_for(probe(), timeout=spec.timeout)
+            if not isinstance(obs, Observation):
+                raise TypeError("invalid probe result")
+            if obs.observed_at > utc_now() + 1:
+                raise ValueError("future observation")
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            obs = Observation(State.UNKNOWN, "probe_timeout")
+        except Exception as exc:
+            # Never log exception messages or credentials from remote adapters.
+            log.warning("Probe %s failed (%s)", spec.check_id, type(exc).__name__)
+            obs = Observation(State.UNKNOWN, "probe_error")
+        self.store.record(spec.check_id, obs)
+
+    async def tick(self):
+        now = time.monotonic()
+        for key, task in list(self.tasks.items()):
+            if task.done():
+                del self.tasks[key]
+                self.started.pop(key, None)
+                task.result()  # A failed DB write must fail the scheduler, not look healthy.
+                spec, _ = self.checks[key]
+                self.due[key] = now + spec.interval + random.uniform(0, min(1, spec.interval * .05))
+        for key in sorted(self.checks, key=lambda k: self.due[k]):
+            if len(self.tasks) >= self.settings.concurrency:
+                break
+            if key not in self.tasks and now >= self.due[key]:
+                spec, probe = self.checks[key]
+                self.started[key] = now
+                self.tasks[key] = asyncio.create_task(self._execute(spec, probe), name=key)
+        if now >= self.next_retention:
+            self.store.retention(utc_now() - self.settings.sample_retention_days * 86400,
+                                 self.settings.sample_limit_per_check)
+            self.next_retention = now + self.settings.retention_interval
+        self.store.heartbeat(utc_now())
+        self.last_write_monotonic = time.monotonic()
+
+    def healthy(self) -> bool:
+        return (self.running and not self.failed and self.last_write_monotonic is not None
+                and time.monotonic() - self.last_write_monotonic < self.settings.health_max_age
+                and not any(t.done() and not t.cancelled() and t.exception() is not None for t in self.tasks.values())
+                and not any(time.monotonic() - start > self.checks[key][0].timeout + max(1.0, 2*self.settings.scheduler_tick)
+                            for key, start in self.started.items() if not self.tasks[key].done()))
+
+    async def run(self):
+        if self.running:
+            raise RuntimeError("scheduler already running")
+        self.running = True
+        self.failed = False
+        self.stop_event.clear()
+        try:
+            while not self.stop_event.is_set():
+                await self.tick()
+                try:
+                    await asyncio.wait_for(self.stop_event.wait(), timeout=self.settings.scheduler_tick)
+                except TimeoutError:
+                    pass
+        except Exception:
+            self.failed = True
+            log.error("Scheduler failed; health disabled")
+            raise
+        finally:
+            self.running = False
+            for task in self.tasks.values():
+                task.cancel()
+            await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+            self.tasks.clear()
+            self.started.clear()
+
+    def stop(self):
+        self.stop_event.set()

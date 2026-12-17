@@ -1,0 +1,19 @@
+# Sandbox defaults; no live sources, credentials, or repair privileges.
+database = "data/bms.sqlite3"
+concurrency = 4
+scheduler_tick = 1.0
+health_max_age = 15.0
+sample_retention_days = 7
+sample_limit_per_check = 25000
+retention_interval = 3600.0
+
+# Optional read-only source. Create an independently scoped API identity before enabling.
+# [proxmox]
+# source_id = "pve"
+# origin = "https://pve.example.invalid:8006"
+# token_id = "monitor@pve!bms"
+# token_file = "/etc/bms/credentials/proxmox.token"
+# ca_file = "/etc/bms/ca/proxmox.pem"
+# interval = 60
+# timeout = 10
+# stale_after = 180

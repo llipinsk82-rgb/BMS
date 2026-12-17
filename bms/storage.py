@@ -1,0 +1,188 @@
+import json
+from contextlib import contextmanager
+from pathlib import Path
+import sqlite3
+
+from .models import CheckSpec, Observation, State, utc_now, validate_id
+
+SCHEMA_VERSION = 3
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connection() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError("unsupported schema version")
+            if version == 0:
+                db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE checks (check_id TEXT PRIMARY KEY, object_id TEXT NOT NULL,
+                    interval REAL NOT NULL, timeout REAL NOT NULL, stale_after REAL NOT NULL);
+                CREATE TABLE current_state (check_id TEXT PRIMARY KEY REFERENCES checks(check_id),
+                    state TEXT NOT NULL, reason TEXT NOT NULL, observed_at REAL NOT NULL, metrics TEXT NOT NULL);
+                CREATE TABLE samples (id INTEGER PRIMARY KEY, check_id TEXT NOT NULL REFERENCES checks(check_id),
+                    state TEXT NOT NULL, reason TEXT NOT NULL, observed_at REAL NOT NULL, metrics TEXT NOT NULL);
+                CREATE INDEX samples_check_time ON samples(check_id, observed_at DESC, id DESC);
+                CREATE INDEX samples_time ON samples(observed_at);
+                CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                PRAGMA user_version=1;
+                COMMIT;
+                """)
+                version = 1
+            if version == 1:
+                db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE inventory (object_id TEXT PRIMARY KEY, source_id TEXT NOT NULL,
+                    kind TEXT NOT NULL, name TEXT NOT NULL, observed_at REAL NOT NULL,
+                    available INTEGER NOT NULL CHECK(available IN (0,1)),
+                    expected_state TEXT NOT NULL DEFAULT 'pending' CHECK(expected_state IN ('pending','running','stopped','any')));
+                CREATE INDEX inventory_source ON inventory(source_id,available);
+                CREATE TABLE source_state (source_id TEXT PRIMARY KEY, last_attempt REAL NOT NULL,
+                    last_success REAL, available INTEGER NOT NULL CHECK(available IN (0,1)));
+                PRAGMA user_version=2;
+                COMMIT;
+                """)
+                version = 2
+            if version == 2:
+                db.executescript("""
+                BEGIN IMMEDIATE;
+                ALTER TABLE inventory ADD COLUMN actual_state TEXT;
+                ALTER TABLE inventory ADD COLUMN metrics TEXT NOT NULL DEFAULT '{}';
+                PRAGMA user_version=3;
+                COMMIT;
+                """)
+
+    @contextmanager
+    def connection(self):
+        db = sqlite3.connect(self.path, timeout=2.0)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def register(self, spec: CheckSpec) -> None:
+        with self.connection() as db:
+            prior = db.execute("SELECT object_id FROM checks WHERE check_id=?", (spec.check_id,)).fetchone()
+            if prior and prior[0] != spec.object_id:
+                raise ValueError("check identity cannot be reassigned")
+            db.execute("""INSERT INTO checks VALUES (?,?,?,?,?)
+                ON CONFLICT(check_id) DO UPDATE SET interval=excluded.interval,
+                timeout=excluded.timeout, stale_after=excluded.stale_after""",
+                (spec.check_id, spec.object_id, spec.interval, spec.timeout, spec.stale_after))
+
+    def record(self, check_id: str, observation: Observation) -> None:
+        values = (check_id, observation.state.value, observation.reason,
+                  observation.observed_at, json.dumps(observation.metrics, allow_nan=False, sort_keys=True))
+        with self.connection() as db:
+            db.execute("INSERT INTO samples(check_id,state,reason,observed_at,metrics) VALUES (?,?,?,?,?)", values)
+            db.execute("""INSERT INTO current_state VALUES (?,?,?,?,?)
+                ON CONFLICT(check_id) DO UPDATE SET state=excluded.state, reason=excluded.reason,
+                observed_at=excluded.observed_at, metrics=excluded.metrics
+                WHERE excluded.observed_at >= current_state.observed_at""", values)
+
+    def current(self, check_id: str, now: float | None = None) -> dict:
+        now = utc_now() if now is None else now
+        with self.connection() as db:
+            row = db.execute("""SELECT c.check_id,c.object_id,c.stale_after,s.state,s.reason,s.observed_at,s.metrics
+                FROM checks c LEFT JOIN current_state s USING(check_id) WHERE c.check_id=?""", (check_id,)).fetchone()
+        if row is None:
+            raise KeyError(check_id)
+        result = dict(row)
+        result["last_state"] = result["state"]
+        result["metrics"] = json.loads(result["metrics"]) if result["metrics"] else {}
+        if result["observed_at"] is None:
+            result.update(state=State.UNKNOWN.value, reason="no_observation")
+        elif now < result["observed_at"] or now - result["observed_at"] >= result["stale_after"]:
+            result.update(state=State.STALE.value, reason="observation_stale")
+        return result
+
+    def heartbeat(self, timestamp: float) -> None:
+        with self.connection() as db:
+            db.execute("INSERT INTO metadata VALUES ('scheduler_heartbeat',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(timestamp),))
+
+    def retention(self, cutoff: float, limit_per_check: int) -> int:
+        if limit_per_check < 1:
+            raise ValueError("invalid sample limit")
+        with self.connection() as db:
+            before = db.total_changes
+            db.execute("DELETE FROM samples WHERE observed_at < ?", (cutoff,))
+            db.execute("""DELETE FROM samples WHERE id IN (
+                SELECT id FROM (SELECT id, row_number() OVER(PARTITION BY check_id ORDER BY observed_at DESC,id DESC) AS n FROM samples)
+                WHERE n > ?)""", (limit_per_check,))
+            return db.total_changes - before
+
+    def apply_inventory(self, source_id: str, objects: list, observed_at: float, *, observations: dict[str, tuple[str, dict]] | None = None) -> bool:
+        """Reconcile a complete successful source snapshot without deleting history or policy."""
+        from .inventory import InventoryObject, validate_timestamp
+        validate_id(source_id)
+        validate_timestamp(observed_at)
+        if len(objects) > 10000 or any(not isinstance(x, InventoryObject) for x in objects):
+            raise ValueError("invalid inventory snapshot")
+        ids = {x.object_id for x in objects}
+        if len(ids) != len(objects):
+            raise ValueError("duplicate object identifier")
+        observations = observations or {}
+        if not set(observations) <= ids:
+            raise ValueError("observation refers to an absent object")
+        normalized = {}
+        for key, (actual, metrics) in observations.items():
+            if actual not in ("running", "stopped", "online", "offline", "available", "unavailable", "unknown"):
+                raise ValueError("invalid actual state")
+            Observation(State.UNKNOWN, "inventory_observation", metrics, observed_at)
+            normalized[key] = (actual, json.dumps(metrics, allow_nan=False, sort_keys=True))
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute("SELECT last_attempt FROM source_state WHERE source_id=?", (source_id,)).fetchone()
+            if prior and observed_at <= prior[0]:
+                return False
+            for item in objects:
+                row = db.execute("SELECT source_id,kind FROM inventory WHERE object_id=?", (item.object_id,)).fetchone()
+                if row and tuple(row) != (source_id,item.kind):
+                    raise ValueError("inventory identity collision")
+            # Reappearance after a confirmed missing snapshot requires policy review.
+            # Source loss alone does not mark an object absent.
+            db.executemany("UPDATE inventory SET expected_state='pending' WHERE object_id=? AND available=0",
+                           [(x.object_id,) for x in objects])
+            db.execute("UPDATE inventory SET available=0 WHERE source_id=?", (source_id,))
+            db.executemany("""INSERT INTO inventory(object_id,source_id,kind,name,observed_at,available)
+                VALUES (?,?,?,?,?,1) ON CONFLICT(object_id) DO UPDATE SET name=excluded.name,
+                observed_at=excluded.observed_at,available=1""",
+                [(x.object_id,source_id,x.kind,x.name,observed_at) for x in objects])
+            db.executemany("UPDATE inventory SET actual_state=?,metrics=? WHERE object_id=?",
+                           [(*normalized.get(x.object_id, (None, "{}")), x.object_id) for x in objects])
+            db.execute("""INSERT INTO source_state VALUES (?,?,?,1)
+                ON CONFLICT(source_id) DO UPDATE SET last_attempt=excluded.last_attempt,
+                last_success=excluded.last_success,available=1""", (source_id,observed_at,observed_at))
+        return True
+
+    def mark_source_unavailable(self, source_id: str, observed_at: float) -> None:
+        from .inventory import validate_timestamp
+        validate_id(source_id)
+        validate_timestamp(observed_at)
+        with self.connection() as db:
+            db.execute("""INSERT INTO source_state VALUES (?,?,NULL,0)
+                ON CONFLICT(source_id) DO UPDATE SET last_attempt=excluded.last_attempt,available=0
+                WHERE excluded.last_attempt > source_state.last_attempt""", (source_id,observed_at))
+
+    def set_expected_state(self, object_id: str, expected_state: str) -> None:
+        if expected_state not in ("pending","running","stopped","any"):
+            raise ValueError("invalid expected state")
+        with self.connection() as db:
+            if db.execute("UPDATE inventory SET expected_state=? WHERE object_id=?", (expected_state,object_id)).rowcount != 1:
+                raise KeyError(object_id)
+
+    def inventory(self, source_id: str) -> list[dict]:
+        with self.connection() as db:
+            rows = [dict(row) for row in db.execute("""SELECT i.*,s.available AS source_available,
+                s.last_success AS source_last_success FROM inventory i JOIN source_state s USING(source_id)
+                WHERE i.source_id=? ORDER BY i.object_id""", (source_id,))]
+        for row in rows:
+            row["metrics"] = json.loads(row["metrics"])
+        return rows

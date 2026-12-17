@@ -1,0 +1,14 @@
+__pycache__/
+.pytest_cache/
+.venv/
+*.sqlite*
+*.db*
+.env
+config.toml
+data/
+credentials/
+*.token
+*.pem
+*.key
+config.local.*
+*.bundle

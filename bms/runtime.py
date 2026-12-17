@@ -1,0 +1,52 @@
+"""Compose configured read-only source probes without depending on Sentinel."""
+import os
+from pathlib import Path
+import stat
+from .adapters.proxmox import ProxmoxClient
+from .config import Settings, ProxmoxSettings
+from .discovery import ProxmoxDiscovery
+from .models import CheckSpec, Observation, State, utc_now
+from .scheduler import Scheduler
+from .storage import Store
+
+
+def read_secret(path: Path) -> str:
+    """Read only an explicitly configured, private, bounded regular credential file."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or not 1 <= info.st_size <= 4096:
+            raise ValueError("invalid credential file")
+        raw = os.read(fd, 4097)
+        if len(raw) > 4096:
+            raise ValueError("invalid credential file size")
+        value = raw.decode("utf-8").strip()
+        if not value or any(c.isspace() for c in value):
+            raise ValueError("invalid credential format")
+        return value
+    finally:
+        os.close(fd)
+
+
+def proxmox_probe(store: Store, source: ProxmoxSettings):
+    async def probe():
+        try:
+            secret = read_secret(source.token_file)
+            client = ProxmoxClient(source.origin, source.token_id, secret,
+                ca_file=str(source.ca_file) if source.ca_file else None, timeout=source.timeout)
+        except (OSError, ValueError):
+            now = utc_now()
+            store.mark_source_unavailable(source.source_id, now)
+            return Observation(State.UNKNOWN, "source_credentials_unavailable", observed_at=now)
+        async with client:
+            return await ProxmoxDiscovery(store, source.source_id, client)()
+    return probe
+
+
+def build_scheduler(settings: Settings, store: Store) -> Scheduler:
+    checks = []
+    if (source := settings.proxmox) is not None:
+        checks.append((CheckSpec(f"{source.source_id}/discovery", source.source_id,
+                                source.interval, source.timeout, source.stale_after),
+                       proxmox_probe(store, source)))
+    return Scheduler(settings, store, checks)

@@ -1,0 +1,85 @@
+from dataclasses import dataclass
+from pathlib import Path
+import tomllib
+from urllib.parse import urlsplit
+from .models import validate_id, CheckSpec
+
+
+@dataclass(frozen=True, slots=True)
+class ProxmoxSettings:
+    source_id: str
+    origin: str
+    token_id: str
+    token_file: Path
+    ca_file: Path | None = None
+    interval: float = 60.0
+    timeout: float = 10.0
+    stale_after: float = 180.0
+
+    def __post_init__(self):
+        validate_id(self.source_id)
+        if any(x in self.source_id for x in ('/', ':')) or self.source_id in ('.', '..'):
+            raise ValueError("invalid Proxmox source ID")
+        p = urlsplit(self.origin)
+        if p.scheme != "https" or not p.hostname or p.username or p.password or p.path not in ('','/') or p.query or p.fragment:
+            raise ValueError("Proxmox origin must be HTTPS")
+        if not isinstance(self.token_id, str) or not self.token_id or any(c.isspace() for c in self.token_id):
+            raise ValueError("invalid token identity")
+        if not isinstance(self.token_file, Path) or self.ca_file is not None and not isinstance(self.ca_file, Path):
+            raise ValueError("invalid credential or CA path")
+        CheckSpec(f"{self.source_id}/discovery", self.source_id, self.interval, self.timeout, self.stale_after)
+        if self.timeout > 30:
+            raise ValueError("source timeout exceeds limit")
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    database: Path
+    concurrency: int = 4
+    scheduler_tick: float = 1.0
+    health_max_age: float = 15.0
+    sample_retention_days: int = 7
+    sample_limit_per_check: int = 25000
+    retention_interval: float = 3600.0
+    proxmox: ProxmoxSettings | None = None
+
+    def __post_init__(self):
+        if type(self.concurrency) is not int or not 1 <= self.concurrency <= 16:
+            raise ValueError("concurrency must be an integer between 1 and 16")
+        for name, low, high in (("scheduler_tick", .05, 10), ("health_max_age", 1, 300), ("retention_interval", 1, 86400)):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not low <= value <= high:
+                raise ValueError(f"invalid {name}")
+        if self.health_max_age <= self.scheduler_tick * 2:
+            raise ValueError("health_max_age must exceed two scheduler ticks")
+        for name, high in (("sample_retention_days", 365), ("sample_limit_per_check", 100000)):
+            value = getattr(self, name)
+            if type(value) is not int or not 1 <= value <= high:
+                raise ValueError(f"invalid {name}")
+        if not isinstance(self.database, Path):
+            raise ValueError("database must be a Path")
+
+
+def load_settings(path: Path) -> Settings:
+    with path.open("rb") as stream:
+        data = tomllib.load(stream)
+    allowed = set(Settings.__dataclass_fields__)
+    if set(data) - allowed or not isinstance(data.get("database"), str) or not data["database"].strip():
+        raise ValueError("invalid or unknown configuration keys")
+    data["database"] = Path(data["database"])
+    if not data["database"].is_absolute():
+        data["database"] = path.parent / data["database"]
+    if "proxmox" in data:
+        source = data["proxmox"]
+        if not isinstance(source, dict) or set(source) - set(ProxmoxSettings.__dataclass_fields__):
+            raise ValueError("unknown Proxmox configuration keys")
+        required = ("source_id", "origin", "token_id", "token_file")
+        if any(not isinstance(source.get(k), str) or not source[k].strip() for k in required):
+            raise ValueError("incomplete Proxmox configuration")
+        for key in ("token_file", "ca_file"):
+            if key in source:
+                if not isinstance(source[key], str) or not source[key].strip():
+                    raise ValueError("invalid source file path")
+                source[key] = path.parent / Path(source[key])
+        data["proxmox"] = ProxmoxSettings(**source)
+    return Settings(**data)
