@@ -1,8 +1,10 @@
 """Scheduled, read-only backup observations; unknown attribution is not a failed job."""
 import asyncio
 from dataclasses import asdict
-from .adapters.backup_inventory import latest_archive, matched_job_history, target_due, targets_from_jobs
-from .adapters.proxmox import SourceUnavailable
+from .adapters.backup_inventory import (latest_archive, matched_job_history, scheduled_run_matches,
+                                        target_due, targets_from_jobs, vzdump_command)
+from .adapters.proxmox import TASK_LIMIT, SourceUnavailable
+from .automation import vzdump_plan_state
 from .backups import BackupAssessment
 from .inventory import validate_timestamp
 from .models import Observation, State, utc_now
@@ -72,6 +74,20 @@ def evaluate_target(target, catalog, tasks, *, now, timezone, grace):
     return result(State.UNKNOWN, 'backup_task_attribution_unknown')
 
 
+MAX_LOG_READS = 32
+
+
+def _start(row):
+    value = row.get('starttime')
+    return value if type(value) in (int, float) else None
+
+
+def history_covers(tasks, due):
+    """A full page of tasks that are all newer than the due time cannot prove a missed run."""
+    starts = [s for row in tasks if isinstance(row, dict) and (s := _start(row)) is not None]
+    return len(tasks) < TASK_LIMIT or (bool(starts) and min(starts) <= due)
+
+
 class BackupPoll:
     def __init__(self, store, source_id, client, timezone, grace):
         self.store, self.source_id, self.client = store, source_id, client
@@ -83,6 +99,32 @@ class BackupPoll:
             return rows if isinstance(rows, list) else None
         except (SourceUnavailable, ValueError):
             return None
+
+    async def _attribute(self, target, plan_guests, tasks, now, reads, attributed, unresolved, ambiguous):
+        """Runs of this plan in its current due window, proven by each task's own log header."""
+        if not isinstance(tasks, list):
+            return [], False
+        due = target_due(target, now, self.timezone)
+        if due is None or not target.enabled or ambiguous or len(plan_guests) != 1:
+            return [], False
+        complete = history_covers(tasks, due)
+        runs = []
+        for row in tasks:
+            if not (isinstance(row, dict) and row.get('type') == 'vzdump' and row.get('node') == target.node
+                    and str(row.get('id')) == str(target.vmid) and isinstance(row.get('upid'), str)
+                    and (start := _start(row)) is not None and due <= start < min(due + self.grace, now + 1)):
+                continue
+            if reads[0] >= MAX_LOG_READS:
+                unresolved.add(row['upid']); complete = False; continue
+            reads[0] += 1
+            try:
+                command = vzdump_command(await self.client.task_log_head(target.node, row['upid']))
+            except (SourceUnavailable, ValueError):
+                unresolved.add(row['upid']); complete = False; continue
+            if scheduled_run_matches(target, plan_guests, command):
+                attributed.add(row['upid'])
+                runs.append(dict(row, job_id=target.plan_id, storage=target.storage))
+        return runs, complete
 
     async def __call__(self):
         try:
@@ -99,15 +141,53 @@ class BackupPoll:
             for node in nodes:
                 tasks[node] = await self._read(self.client.backup_tasks, node)
             now = utc_now()
+            guests = {}
+            for t in targets:
+                guests.setdefault(t.plan_id, set()).add(t.vmid)
+            signature = {}
+            for t in targets:
+                key = (t.node, t.storage, frozenset(guests[t.plan_id]), t.schedule)
+                signature.setdefault(key, set()).add(t.plan_id)
+            reads, attributed_upids, unresolved_upids = [0], set(), set()
             rows = []
             for target in targets:
-                row = evaluate_target(target, catalogs[target.node, target.storage], tasks[target.node],
+                plan_guests = frozenset(guests[target.plan_id])
+                ambiguous = len(signature[target.node, target.storage, plan_guests, target.schedule]) > 1
+                runs, complete = await self._attribute(target, plan_guests, tasks[target.node], now, reads,
+                                                       attributed_upids, unresolved_upids, ambiguous)
+                evidence = runs if complete or runs else None
+                row = evaluate_target(target, catalogs[target.node, target.storage], evidence,
                                       now=now, timezone=self.timezone, grace=self.grace)
-                rows.append(dict(asdict(target), **row))
+                due = row['due_at']
+                if ambiguous and target.enabled:
+                    automation = Observation(State.UNKNOWN, 'automation_attribution_ambiguous', observed_at=now)
+                else:
+                    automation = vzdump_plan_state(enabled=target.enabled, due_at=due, runs=runs,
+                                                   history_complete=complete, now=now, grace=self.grace)
+                latest = max(runs, key=_start, default=None)
+                rows.append(dict(asdict(target), **row, automation_state=automation.state,
+                                 automation_reason=automation.reason,
+                                 last_run_at=latest.get('endtime') if latest else None,
+                                 last_run_status=latest.get('status') if latest else None))
             for plan in unsupported:
                 rows.append(dict(plan_id=plan, vmid=0, state=State.UNKNOWN,
                                  reason='backup_selector_unknown'))
+            for node in nodes:
+                extra = [r for r in tasks[node] or () if isinstance(r, dict) and r.get('type') == 'vzdump'
+                         and r.get('upid') not in attributed_upids | unresolved_upids and _start(r) is not None
+                         and _start(r) <= now]
+                if extra:
+                    latest = max(extra, key=_start)
+                    end = latest.get('endtime')
+                    # Runs outside every configured plan: no readable schedule, so never on time or missed.
+                    rows.append(dict(plan_id='vzdump-unplanned', vmid=0, node=node, automation_only=True,
+                                     state=State.UNKNOWN, reason='automation_schedule_unknown',
+                                     automation_state=State.UNKNOWN, automation_reason='automation_schedule_unknown',
+                                     last_run_at=end if type(end) in (int, float) and end <= now else None,
+                                     last_run_status=latest.get('status') if isinstance(latest.get('status'), str) else None,
+                                     last_run_guests=str(latest.get('id', ''))[:64], runs_seen=len(extra)))
             self.store.apply_backup_snapshot(self.source_id, rows, now)
+            rows = [row for row in rows if not row.get('automation_only')]
             unavailable = sum(row['state'] == State.UNKNOWN for row in rows)
             return Observation(State.UNKNOWN if unavailable else State.OK,
                                'backup_evidence_incomplete' if unavailable else 'backup_snapshot_received',

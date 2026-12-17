@@ -30,7 +30,16 @@ REASONS={"no_observation":"Nie wykonano jeszcze kontroli.","observation_stale":"
          "http_content_mismatch":"Nieprawidłowa treść odpowiedzi HTTP.","http_status_mismatch":"Nieoczekiwany kod HTTP.",
          "backup_task_attribution_unknown":"Nie można przypisać zadania do harmonogramu.",
          "backup_source_unavailable":"Źródło kopii niedostępne.","sentinel_source_unavailable":"Brak odczytu z Hubu.",
-         "unexpected_machine_state":"Stan niezgodny z oczekiwaniem.","expected_state":"Stan zgodny z oczekiwaniem."}
+         "unexpected_machine_state":"Stan niezgodny z oczekiwaniem.","expected_state":"Stan zgodny z oczekiwaniem.",
+         "backup_observation_stale":"Ostatni odczyt kopii jest nieaktualny.",
+         "automation_completed":"Wykonano w terminie.","automation_failed":"Ostatnie uruchomienie zakończone błędem.",
+         "automation_missed":"Brak uruchomienia w oczekiwanym oknie.","automation_disabled":"Zadanie celowo wyłączone.",
+         "automation_running":"Zadanie w trakcie.","automation_overdue":"Zadanie trwa dłużej niż okno tolerancji.",
+         "automation_completion_pending":"Oczekiwanie na zakończenie w oknie tolerancji.",
+         "automation_outcome_unknown":"Wynik z ostrzeżeniami lub nieczytelny.",
+         "automation_history_incomplete":"Historia zadań niepełna; nie można rozstrzygnąć.",
+         "automation_attribution_ambiguous":"Kilka planów o tych samych parametrach; przypisanie niejednoznaczne.",
+         "automation_schedule_unknown":"Uruchomienia spoza planów Proxmox; harmonogram nieznany."}
 CSS="""
 :root{color-scheme:dark;--bg:#101418;--panel:#1a2027;--line:#333d48;--text:#e5e9ef;--muted:#aab5c4;--accent:#72a9e6}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif;line-height:1.5}
@@ -105,9 +114,28 @@ def get_machines(scheduler,now):
     return result
 
 
-def get_backups(scheduler,now):
+def _backup_snapshot(scheduler,now):
     source=scheduler.settings.proxmox
     return scheduler.store.backups(source.source_id+"/backups",now=now) if source and source.backup_enabled else []
+
+
+def get_backups(scheduler,now):
+    return [r for r in _backup_snapshot(scheduler,now) if not r.get("automation_only")]
+
+
+def get_automation(scheduler,now):
+    """vzdump plans and unplanned runs; source loss and staleness override the stored state."""
+    result=[]
+    for r in _backup_snapshot(scheduler,now):
+        if "automation_state" not in r:continue
+        if not r["source_available"]:
+            st,why=State.UNKNOWN,"backup_source_unavailable"
+        elif r["state"]==State.STALE.value:
+            st,why=State.STALE,"backup_observation_stale"
+        else:
+            st,why=State(r["automation_state"]),r["automation_reason"]
+        result.append(dict(r,display_state=st,display_reason=why))
+    return result
 
 
 def get_agents(scheduler,now):
@@ -141,12 +169,13 @@ def page(scheduler,section,csrf,channels):
     backups=get_backups(scheduler,now)
     services=get_services(scheduler,now)
     agents=get_agents(scheduler,now)
+    automation=get_automation(scheduler,now)
     events=get_events(scheduler)
     active=[r for r in events if r["closed_at"] is None]
     title=dict(SECTIONS)[section]
     if section=="dashboard":
         groups=[("machines",[r["display_state"] for r in machines]),("backups",[r["state"] for r in backups]),
-                ("services",[r["state"] for r in services]),("sentinel",[r["display_state"] for r in agents]),("automation",[])]
+                ("services",[r["state"] for r in services]),("sentinel",[r["display_state"] for r in agents]),("automation",[r["display_state"] for r in automation])]
         overall=summary_state([summary_state(v) for _,v in groups]+[r["state"] for r in active if not r["suppressed_by"]])
         content=f'<p>Stan ogólny: {state(overall)} · BMS: {state(State.OK if scheduler.healthy() else State.UNKNOWN)}</p><p class="muted">Czas widoku: {e(when(now))}. Kontrole z perspektywy BMS, nie internetu.</p>'
         content+='<div class="summary">'+''.join(f'<div class="tile"><a href="/{key}">{e(dict(SECTIONS)[key])}</a><p>{state(summary_state(values))}</p><span class="muted">{len(values)} obiektów</span></div>' for key,values in groups)+'</div>'
@@ -175,7 +204,10 @@ def page(scheduler,section,csrf,channels):
     elif section=="sentinel":
         content=table(("Agent","Stan","Wersja","Ostatni heartbeat","Odczyt"),[(e(r["hostname"]),state(r["display_state"]),e(r["agent_version"] if r["source_available"] and r["display_state"]!=State.STALE else None),e(when(r["last_seen_at"])),e(when(r["observed_at"]))) for r in agents])
     elif section=="automation":
-        content='<p class="muted">Nie skonfigurowano jeszcze zweryfikowanego źródła wyników automatyzacji.</p>'
+        content='<p class="muted">Źródło: historia zadań vzdump w Proxmox (tylko odczyt). Zadanie liczy się do planu tylko, gdy jego log wskazuje te same maszyny, storage i węzeł w oknie harmonogramu. Inne automatyzacje (cron, timery systemd) nie mają zweryfikowanego źródła.</p>'+table(("Zadanie","Stan","Powód","Harmonogram","Termin","Ostatni przebieg","Wynik","Odczyt"),
+            [(e(f'vzdump {r["plan_id"]} / {r["vmid"]}' if not r.get("automation_only") else f'vzdump poza planami ({r.get("runs_seen")} w historii)'),
+              state(r["display_state"]),reason(r["display_reason"]),e(r.get("schedule")),e(when(r.get("due_at"))),
+              e(when(r.get("last_run_at"))),e(r.get("last_run_status")),e(when(r["observed_at"]))) for r in automation])
     elif section=="events":
         content=table(("ID","Kontrola","Stan","Powód","Od","Zamknięcie","Powiadomienie"),[(e(f'BMS-{r["id"]:06d}'),e(r["check_id"]),state(r["state"]),reason(r["reason"]),e(when(r["opened_at"])),e(when(r["closed_at"])),e(r["delivery_state"])) for r in events])
     else:

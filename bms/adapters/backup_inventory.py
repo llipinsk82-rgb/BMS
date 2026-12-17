@@ -1,5 +1,7 @@
 """Normalize scoped backup plans and catalogs; ambiguous task attribution remains unknown."""
 from dataclasses import dataclass
+import re
+import shlex
 from ..backup_schedule import previous_due
 from ..inventory import validate_timestamp
 from ..models import validate_id
@@ -67,9 +69,45 @@ def target_due(target: BackupTarget, now: float, source_timezone: str) -> float 
 def matched_job_history(target: BackupTarget, tasks: list) -> list[dict]:
     """Only explicit plan and storage attribution is accepted, not a VMID match alone.
 
-    The currently observed Proxmox task summaries lack these fields, so callers must
-    retain UNKNOWN until they have independent evidence binding a task to its plan.
+    Proxmox task summaries lack these fields; BackupPoll adds them only after the task's
+    own log header matched the plan (see scheduled_run_matches).
     """
     return [row for row in tasks if isinstance(row,dict) and row.get('type')=='vzdump'
         and str(row.get('id'))==str(target.vmid) and row.get('job_id')==target.plan_id
         and row.get('storage')==target.storage and row.get('node')==target.node]
+
+
+_JOB_HEAD = re.compile(r"INFO: starting new backup job: vzdump (.{1,4000})")
+
+
+def vzdump_command(line) -> tuple[frozenset[int], dict[str, str]] | None:
+    """Parse a vzdump task's first log line into its guest set and options; None if unclear."""
+    if not isinstance(line, str) or not (match := _JOB_HEAD.fullmatch(line.strip())):
+        return None
+    try:
+        words = shlex.split(match.group(1))
+    except ValueError:
+        return None
+    guests = []
+    while words and words[0].isascii() and words[0].isdigit():
+        guests.append(int(words.pop(0)))
+    options = {}
+    while words:
+        key = words.pop(0)
+        if not key.startswith('--') or len(key) < 3 or not words or words[0].startswith('--') or key[2:] in options:
+            return None
+        options[key[2:]] = words.pop(0)
+    if not guests or len(set(guests)) != len(guests):
+        return None
+    return frozenset(guests), options
+
+
+def scheduled_run_matches(target: BackupTarget, plan_guests: frozenset, command) -> bool:
+    """A run belongs to a plan only if the logged guest set, storage and node equal the plan's.
+
+    The Proxmox scheduler passes --node for configured jobs; ad-hoc CLI runs normally do not.
+    """
+    if command is None:
+        return False
+    guests, options = command
+    return guests == plan_guests and options.get('storage') == target.storage and options.get('node') == target.node

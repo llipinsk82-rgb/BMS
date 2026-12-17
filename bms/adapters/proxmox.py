@@ -2,11 +2,16 @@
 from dataclasses import dataclass
 import json
 import math
+import re
 import ssl
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 import httpx
 from ..inventory import InventoryObject
 from ..models import validate_id
+
+
+TASK_LIMIT = 100
+_UPID = re.compile(r"UPID:[A-Za-z0-9.-]{1,63}:[0-9A-Fa-f]{8}:[0-9A-Fa-f]{8,16}:[0-9A-Fa-f]{8}:[a-z0-9]{1,32}:[A-Za-z0-9._-]{0,64}:[A-Za-z0-9._@!-]{1,128}:")
 
 
 class SourceUnavailable(RuntimeError):
@@ -136,7 +141,16 @@ class ProxmoxClient:
     async def resources(self): return await self._get('cluster/resources')
     async def backup_jobs(self): return await self._get('cluster/backup')
     async def backup_tasks(self,node: str):
-        return await self._get(f'nodes/{_segment(node)}/tasks',{'typefilter':'vzdump','limit':100})
+        return await self._get(f'nodes/{_segment(node)}/tasks',{'typefilter':'vzdump','limit':TASK_LIMIT})
+
+    async def task_log_head(self,node: str,upid: str):
+        """First log line of one task (Sys.Audit); identifies the vzdump command a scheduler ran."""
+        if not isinstance(upid,str) or not _UPID.fullmatch(upid):
+            raise ValueError('invalid task identifier')
+        rows=await self._get(f'nodes/{_segment(node)}/tasks/{quote(upid,safe="")}/log',{'start':0,'limit':1})
+        if not isinstance(rows,list) or not rows or not isinstance(rows[0],dict) or not isinstance(rows[0].get('t'),str):
+            raise SourceUnavailable('source_contract_error')
+        return rows[0]['t'][:4096]
     async def backup_catalog(self,node: str,storage: str):
         return await self._get(f'nodes/{_segment(node)}/storage/{_segment(storage)}/content',{'content':'backup'})
 

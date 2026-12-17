@@ -40,3 +40,28 @@ def evaluate_job(evidence: JobEvidence, *, due_at: float, grace: float,
     if completed is None or completed < due_at:
         return result(State.UNKNOWN, "automation_completion_pending")
     return result(State.OK, "automation_completed")
+
+
+def vzdump_plan_state(*, enabled: bool, due_at: float | None, runs: list[dict], history_complete: bool,
+                      now: float, grace: float) -> Observation:
+    """State of one scheduled vzdump plan from runs attributed to its current due window."""
+    def result(state, reason):
+        return Observation(state, reason, observed_at=now)
+    if not enabled:
+        return result(State.EXPECTED_OFFLINE, "automation_disabled")
+    if due_at is None:
+        return result(State.UNKNOWN, "automation_schedule_unknown")
+    latest = max(runs, key=lambda r: r["starttime"], default=None)
+    if latest is not None:
+        status = latest.get("status")
+        if latest.get("endtime") is None or (isinstance(status, str) and status.upper() == "RUNNING"):
+            if now < due_at + grace:
+                return result(State.UNKNOWN, "automation_running")
+            return result(State.CRITICAL, "automation_overdue")
+        if not isinstance(status, str) or not status or status.upper().startswith("WARNING"):
+            return result(State.UNKNOWN, "automation_outcome_unknown")
+    elif not history_complete:
+        return result(State.UNKNOWN, "automation_history_incomplete")
+    evidence = JobEvidence(True, now, latest["endtime"] if latest else None,
+                           (0 if latest["status"] == "OK" else 1) if latest else None)
+    return evaluate_job(evidence, due_at=due_at, grace=grace, stale_after=1.0, now=now)
