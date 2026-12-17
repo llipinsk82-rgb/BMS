@@ -20,6 +20,7 @@ class ProxmoxSettings:
     interval: float = 60.0
     timeout: float = 10.0
     stale_after: float = 180.0
+    guest_filesystem_enabled: bool = False
     backup_enabled: bool = False
     backup_timezone: str | None = None
     backup_interval: float = 300.0
@@ -41,6 +42,8 @@ class ProxmoxSettings:
         CheckSpec(f"{self.source_id}/discovery", self.source_id, self.interval, self.timeout, self.stale_after)
         if self.timeout > 30:
             raise ValueError("source timeout exceeds limit")
+        if type(self.guest_filesystem_enabled) is not bool:
+            raise ValueError("invalid guest filesystem configuration")
         if type(self.backup_enabled) is not bool or (self.backup_timezone is not None and (not isinstance(self.backup_timezone, str) or not self.backup_timezone)):
             raise ValueError("invalid backup configuration")
         CheckSpec(f"{self.source_id}/backups", self.source_id, self.backup_interval,

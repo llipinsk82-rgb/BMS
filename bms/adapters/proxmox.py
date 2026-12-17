@@ -22,6 +22,20 @@ def _ratio(value):
     return n * 100 if n is not None and n <= 1 else None
 
 
+def root_filesystem_metrics(data):
+    """The Unix root mount only; other or ambiguous filesystems remain unknown."""
+    if not isinstance(data, dict) or not isinstance(rows := data.get("result"), list) or len(rows) > 1024:
+        return None, None
+    roots = [row for row in rows if isinstance(row, dict) and row.get("mountpoint") == "/"]
+    if len(roots) != 1:
+        return None, None
+    used = _number(roots[0].get("used-bytes"))
+    total = _number(roots[0].get("total-bytes"))
+    if type(used) is not int or type(total) is not int or not 0 <= used <= total or total == 0:
+        return None, None
+    return used, total
+
+
 def _segment(value):
     if not isinstance(value,str) or not value or '/' in value or ':' in value or value in ('.','..'):
         raise ValueError('invalid source identity segment')
@@ -125,3 +139,8 @@ class ProxmoxClient:
         return await self._get(f'nodes/{_segment(node)}/tasks',{'typefilter':'vzdump','limit':100})
     async def backup_catalog(self,node: str,storage: str):
         return await self._get(f'nodes/{_segment(node)}/storage/{_segment(storage)}/content',{'content':'backup'})
+
+    async def guest_filesystems(self, node: str, vmid: int):
+        if type(vmid) is not int or not 100 <= vmid <= 999999999:
+            raise ValueError("invalid VMID")
+        return await self._get(f"nodes/{_segment(node)}/qemu/{vmid}/agent/get-fsinfo")

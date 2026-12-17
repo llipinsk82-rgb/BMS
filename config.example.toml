@@ -17,6 +17,8 @@ retention_interval = 3600.0
 # interval = 60
 # timeout = 10
 # stale_after = 180
+# Guest root filesystem via read-only QEMU guest-agent audit endpoint; opt in only after access validation.
+# guest_filesystem_enabled = false
 # backup_enabled = false
 # backup_timezone = "UTC"
 # backup_interval = 300

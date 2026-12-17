@@ -164,7 +164,7 @@ def page(scheduler,section,csrf,channels):
                          e(percent(metrics.get("memory_used_bytes"),metrics.get("memory_capacity_bytes"))),
                          e(percent(metrics.get("filesystem_used_bytes"),metrics.get("filesystem_capacity_bytes"))),
                          e(when(r["observed_at"])),controls))
-        content=table(("Maszyna","Typ","Stan","Powód","CPU","RAM","Dysk gościa","Odczyt","Polityka"),rows)
+        content='<p class="muted">Dla VM zajętość dotyczy głównego systemu plików (/), gdy dostępny jest odczyt z agenta gościa. Brak danych nie oznacza 0%.</p>'+table(("Maszyna","Typ","Stan","Powód","CPU","RAM","Dysk / storage","Odczyt","Polityka"),rows)
     elif section=="backups":
         content='<p class="muted">Obecność archiwum nie potwierdza możliwości odtworzenia.</p>'+table(("Plan / VMID","Stan","Zadanie","Archiwum","Integralność","Odtworzenie","Odczyt"),
             [(e(f'{r["plan_id"]} / {r["vmid"]}'),state(r["state"]),e(LABELS.get(r.get("job_outcome"),r.get("job_outcome"))),
