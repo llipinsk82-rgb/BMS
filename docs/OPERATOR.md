@@ -1,0 +1,332 @@
+# BMS operator guide
+
+Generic guide for running BMS (BlackServ Monitoring System). It contains no
+environment-specific data: all hostnames, addresses, identifiers and credentials
+shown here are placeholders. Keep real configuration and credentials outside Git.
+
+Status: development preview (v0.1, pre-release). Read "Known limitations" before
+relying on BMS for alerting.
+
+## 1. What BMS does and does not do
+
+BMS observes and reports. It is read-only towards the monitored infrastructure.
+
+| Does | Does not |
+|---|---|
+| Probe services over HTTP(S) GET, TCP connect, DNS resolve, TLS handshake | Restart, repair, restore, reconfigure or update anything |
+| Read Proxmox VE inventory, backup jobs, backup archives and tasks via HTTP GET | Run commands on hosts (no SSH, no shell, no subprocess) |
+| Read Sentinel Hub `/healthz` and `/api/hosts` via HTTP GET | Depend on Sentinel, a central proxy or any AI service for basic checks |
+| Store samples, incidents and a notification outbox in one SQLite file | Use Redis, queues or additional databases |
+| Send Telegram messages and an external watchdog heartbeat (HTTPS POST) | Report missing data as OK — missing data is UNKNOWN or STALE |
+
+The only outbound non-GET requests are the Telegram Bot API and the external
+watchdog ping, and only when those sections are configured.
+
+## 2. Requirements
+
+- Python 3.11 or newer (CI covers 3.11 and 3.13).
+- About 100 MB RAM at runtime for a few dozen checks; a few MB of disk for the
+  database (bounded by retention settings).
+- Network reachability from the BMS host to every configured target.
+- Optional read-only credentials (see section 5).
+
+## 3. Install
+
+Use a tagged release, never an unreviewed branch.
+
+```sh
+git clone --depth 1 --branch <tag> <repository-url> /opt/bms/releases/<tag>
+cd /opt/bms/releases/<tag>
+git rev-parse HEAD                      # record the full SHA
+python3 -m venv venv
+venv/bin/pip install .
+venv/bin/pip freeze > requirements.lock # record what was installed
+```
+
+Optional self-test of the release on the target Python (use a throwaway venv):
+
+```sh
+python3 -m venv /tmp/bms-test && /tmp/bms-test/bin/pip install '.[test]'
+/tmp/bms-test/bin/python -m pytest -q
+```
+
+Recommended layout:
+
+| Path | Owner / mode | Content |
+|---|---|---|
+| `/opt/bms/releases/<tag>/` | root, 0755 | code + venv |
+| `/opt/bms/current` | symlink | active release |
+| `/etc/bms/config.toml` | root:bms 0640 | configuration (no secrets, only file paths) |
+| `/etc/bms/credentials/` | bms:bms 0700, files 0600 | one secret per file |
+| `/etc/bms/ca/` | root 0755, files 0644 | CA bundles for self-signed sources |
+| `/var/lib/bms/` | bms:bms 0700 | SQLite database |
+
+Run BMS as a dedicated unprivileged system user (`bms`, no login shell, no sudo).
+
+## 4. Configuration
+
+Start from `config.example.toml`. Unknown keys are rejected at start-up, so typos
+fail loudly. Relative paths are resolved against the directory of the config file;
+use absolute paths in production.
+
+Validate a config without starting the service:
+
+```sh
+/opt/bms/current/venv/bin/python -c \
+  "from pathlib import Path; from bms.config import load_settings; print(load_settings(Path('/etc/bms/config.toml')))" >/dev/null && echo valid
+```
+
+### 4.1 Global keys
+
+| Key | Default | Meaning |
+|---|---|---|
+| `database` | required | SQLite file path |
+| `concurrency` | 4 | parallel checks (1–16) |
+| `scheduler_tick` | 1.0 s | scheduler loop period |
+| `health_max_age` | 15 s | `/healthz` returns 503 if the scheduler loop is older than this |
+| `sample_retention_days` | 7 | samples older than this are deleted |
+| `sample_limit_per_check` | 25000 | max stored samples per check |
+| `retention_interval` | 3600 s | how often retention runs |
+
+### 4.2 Service checks (`[[services]]`, up to 256)
+
+| Key | Notes |
+|---|---|
+| `check_id`, `object_id` | stable identifiers `[A-Za-z0-9_.:/-]` |
+| `kind` | `http`, `tcp`, `dns` or `tls` |
+| `host` | target host name or IP |
+| `port` | required for `tcp` and `tls`; not allowed for `http` (put it in the URL) |
+| `url` | `http` only; its host must equal `host`; no query, no credentials; redirects are not followed |
+| `expected_status` | `http`, default 200 |
+| `expected_text` | `http`, substring that must appear in the body (detects "200 with wrong content") |
+| `expected_addresses` | `dns`, list of expected addresses |
+| `ca_file` | pin a CA bundle for `tls`/`https` targets with a private CA |
+| `interval` / `timeout` / `stale_after` | default 30 / 5 / 120 s; `timeout` <= `interval` <= ... and `stale_after` >= `interval + timeout`; timeout max 30 s |
+
+TLS is always verified against the system trust store (or `ca_file`). A
+self-signed certificate is reported as `tls_verification_failed`, not hidden.
+
+Effective cadence: a check runs roughly every `interval` plus up to two scheduler
+ticks. Size incident thresholds accordingly.
+
+Limitations: no database-protocol checks; the HTTP probe cannot send a custom
+`Host` header (virtual hosts behind a shared address must be probed by their own
+name); public endpoints behind a bot challenge answer 403 to any plain client.
+
+### 4.3 Incident policies (`[[incidents]]`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `check_id` | required | service check this policy applies to |
+| `failures` | 3 | consecutive failing samples before an incident opens (1–30) |
+| `recoveries` | 2 | consecutive OK samples before it closes (1–30) |
+| `dependencies` | `[]` | check IDs this one depends on; while a dependency has an open incident, this one is recorded as suppressed by it (one root alert, no storm) |
+| `maintenance_until` | 0 | UNIX timestamp; incidents opened before it are suppressed, then released if still failing after the window |
+
+Checks without a policy are shown in the panel but never open incidents and never
+notify.
+
+### 4.4 Proxmox VE source (`[proxmox]`, optional)
+
+Needs an API token with read-only rights (an auditor-level role). BMS never
+needs write privileges; do not grant them. Keys: `source_id`, `origin`
+(HTTPS only), `token_id`, `token_file`, optional `ca_file`, `interval`,
+`timeout`, `stale_after`, `guest_filesystem_enabled` (QEMU guest agent
+`get-fsinfo`, opt-in), `backup_enabled`, `backup_timezone`, `backup_interval`,
+`backup_timeout`, `backup_stale_after`, `backup_grace_seconds`.
+
+If the token file is missing or unreadable, discovery and backups are UNKNOWN
+with reason `source_credentials_unavailable`.
+
+### 4.5 Sentinel Hub source (`[sentinel]`, optional)
+
+Keys: `source_id`, `origin` (HTTPS), `token_file`, optional `ca_file`,
+`interval`, `timeout`, `stale_after`, `heartbeat_max_age`, `expected_online`,
+`expected_offline`. Use a dedicated token that can read only the host list and
+health endpoint. A Hub outage makes agent rows UNKNOWN/STALE; it never affects
+service checks or Proxmox data.
+
+### 4.6 Notifications (optional)
+
+- `[telegram]`: `token_file`, `chat_id_file`, `interval` (1–60 s), `timeout`,
+  `max_attempts` (1–10). Messages are taken from the outbox; delivery is retried
+  with back-off and honours rate-limit replies. An incident that recovers before
+  its OPEN message was delivered is cancelled, not announced.
+- `[watchdog]`: `ping_id_file` (UUID of an external heartbeat check), `interval`
+  (60–3600 s). The ping is sent only when the scheduler is healthy and every
+  configured check has a fresh sample, so a hung scheduler stops the heartbeat
+  and the external service alerts. Configure the external check's grace period
+  to at least two intervals.
+
+### 4.7 Panel (`[panel]`, optional)
+
+`username` and `password_file` (password at least 16 characters, one line).
+Without this section only `/healthz` is served.
+
+## 5. Credentials
+
+- One secret per file, mode 0600, owned by the service user, outside Git.
+- Never paste secrets into the config file, shell history, logs or tickets.
+- Generate the panel password locally, e.g.
+  `python3 -c "import secrets;print(secrets.token_urlsafe(24))" > panel-password`.
+- Rotate a secret by replacing its file and restarting BMS.
+
+## 6. Running
+
+```sh
+python -m bms --config /etc/bms/config.toml --bind 127.0.0.1 --port 8765
+```
+
+- Default bind is loopback. Binding to a non-loopback address is refused unless
+  `[panel]` is configured and `--tls-cert`/`--tls-key` are given.
+- Recommended access: keep loopback and use an SSH tunnel
+  (`ssh -L 8765:127.0.0.1:8765 <bms-host>`), then open `http://127.0.0.1:8765/`.
+
+Example systemd unit (adapt paths; drop a sandboxing directive only if the
+container refuses it, and record that):
+
+```ini
+[Unit]
+Description=BMS read-only monitoring
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bms
+Group=bms
+WorkingDirectory=/var/lib/bms
+ExecStart=/opt/bms/current/venv/bin/python -m bms --config /etc/bms/config.toml --bind 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bms
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`Restart=on-failure` restarts BMS itself only.
+
+## 7. Health and smoke checks
+
+```sh
+curl -s -w '\n%{http_code}\n' http://127.0.0.1:8765/healthz
+```
+
+Expected: HTTP 200, `"ok": true`, `configured_checks` equal to the number of
+configured checks (+1 per enabled source poll). HTTP 503 means the scheduler loop
+is not running or is late.
+
+After deployment or upgrade:
+
+1. `/healthz` returns 200.
+2. Panel without credentials returns 401; with credentials all 8 sections return 200.
+3. After two check intervals every configured check shows a read time.
+4. Sources without credentials show "Brak danych" (UNKNOWN), never OK.
+5. Restart the service: `/healthz` is 200 again and incidents are preserved
+   (same incident, no duplicate notification).
+6. Reboot the host or container: BMS starts without manual action.
+7. Record tag, full SHA, Python version and `requirements.lock` hash.
+
+## 8. Panel
+
+Polish UI, eight sections: Pulpit (dashboard), Maszyny, Kopie zapasowe, Usługi,
+Sentinel, Automatyzacje, Zdarzenia, Ustawienia.
+
+| State | Label | Meaning |
+|---|---|---|
+| OK | Sprawny | last read succeeded and met the contract |
+| WARNING | Ostrzeżenie | degraded but working |
+| MAINTENANCE | Konserwacja | reserved; not produced in v0.1 |
+| CRITICAL | Krytyczny | failed check |
+| UNKNOWN | Brak danych | no data, no source or no credentials — never assume healthy |
+| STALE | Dane nieaktualne | last read older than `stale_after` |
+| EXPECTED_OFFLINE | Planowo wyłączony | intentionally off (policy or disabled job) |
+
+The dashboard lists objects needing attention first, with reason and read time.
+An empty table means "no data", not "healthy". Timestamps are shown in a fixed
+time zone (see Known limitations).
+
+The only write action in the panel is the per-machine expected-state policy in
+Maszyny, protected by CSRF token and same-origin check. It changes BMS's own
+interpretation, not the machine.
+
+## 9. Data, retention and backup
+
+- All state lives in the SQLite file in `database`.
+- Samples are pruned by age and per-check limit. Incidents, events and outbox
+  rows are not pruned yet (they grow slowly with incident count).
+- Back up the database with SQLite's online backup API while BMS runs, e.g.
+  `sqlite3 /var/lib/bms/bms.sqlite3 ".backup '/var/backups/bms/bms-<UTC>.sqlite3'"`
+  followed by `sqlite3 <copy> 'PRAGMA integrity_check'` (expect `ok`). A
+  dedicated `python -m bms.maintenance backup|verify` command is pending review
+  and is not part of this release until merged.
+- Restore: stop BMS, copy a verified backup to the `database` path (owner `bms`,
+  mode 0600), start BMS, check `/healthz`.
+
+## 10. Upgrade and rollback
+
+Upgrade:
+
+1. Back up and verify the database.
+2. Install the new tag into a new release directory (section 3).
+3. Validate the config with the new release.
+4. Switch the symlink atomically:
+   `ln -sfn /opt/bms/releases/<new> /opt/bms/current.new && mv -T /opt/bms/current.new /opt/bms/current`.
+5. Restart BMS and run the smoke checks (section 7).
+
+Rollback:
+
+1. Stop BMS and back up the database.
+2. Point `/opt/bms/current` back to the previous release.
+3. If the new release raised the schema version (`PRAGMA user_version`), restore
+   the pre-upgrade verified backup.
+4. Start BMS and run the smoke checks.
+
+Abort criteria: `/healthz` not 200 after 2 minutes, repeated restarts in the
+first 10 minutes, memory far above baseline, or any side effect on a monitored
+system.
+
+BMS changes nothing outside its own host, so there is no infrastructure rollback.
+
+## 11. Troubleshooting
+
+| Symptom | Likely cause | Action |
+|---|---|---|
+| Start-up error "unknown configuration keys" | typo or unsupported key | fix the config; compare with `config.example.toml` |
+| "Non-loopback access requires authenticated panel and TLS" | non-loopback `--bind` without panel or TLS | use loopback + SSH tunnel, or provide both |
+| `/healthz` 503 | scheduler stalled or late | check logs and CPU; restart BMS |
+| A whole tab shows "Brak danych" | source not configured or token file unreadable | check the section and file mode/owner |
+| `tls_verification_failed` | untrusted or mismatching certificate | pin the issuing CA with `ca_file`, or fix the certificate |
+| `http_status_mismatch` 403 on a public URL | bot challenge or WAF | probe the origin instead, or allow the monitor at the edge |
+| `http_content_mismatch` | 200 but expected text missing | the service answers but with wrong content |
+| No Telegram messages | no `[incidents]` policy for the check, or delivery failing | add a policy; check the Settings section |
+
+Logs contain lifecycle lines, check IDs and exception types only — never URLs
+with secrets, tokens or response bodies.
+
+## 12. Known limitations (v0.1)
+
+- Per-object problems from Proxmox (machine state, backup target) and Sentinel
+  agents are shown in the panel but do not open incidents, so they do not send
+  Telegram alerts. Only service checks with a policy alert.
+- Maintenance is only a static timestamp per incident policy; there is no
+  maintenance state or schedule in the panel.
+- No CPU/RAM/disk thresholds.
+- Incidents, events and outbox rows are not pruned.
+- No automation (cron/systemd timer) adapter; automation is UNKNOWN unless a
+  verified source is added.
+- Backup jobs without a job identifier cannot be attributed; backup integrity
+  and restore tests are always NOT_VERIFIED.
+- No database-protocol checks; no custom `Host` header for HTTP checks.
+- Panel timestamps use a fixed time zone set in code.

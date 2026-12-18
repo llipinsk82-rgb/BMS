@@ -77,6 +77,16 @@ class ServiceSettings:
         return CheckSpec(self.check_id, self.object_id, self.interval, self.timeout, self.stale_after)
 
 
+def _caused_by_verification(exc):
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 async def probe_service(config: ServiceSettings, *, transport=None):
     """Use a fixed configured destination. Do not expose exception messages or response bodies."""
     try:
@@ -121,13 +131,20 @@ async def probe_service(config: ServiceSettings, *, transport=None):
                                    {"days_until_expiry":days})
             finally:
                 writer.close()
-                # Closing is bounded by the enclosing timeout.
-                await writer.wait_closed()
+                # Closing is bounded by the enclosing timeout. A close error (e.g. a TLS server
+                # greeting that arrives after close_notify) must not override the result.
+                try:
+                    await writer.wait_closed()
+                except OSError:
+                    pass
     except (TimeoutError, httpx.TimeoutException):
         return Observation(State.CRITICAL, "service_timeout")
     except ssl.SSLCertVerificationError:
         return Observation(State.CRITICAL, "tls_verification_failed")
-    except (OSError, httpx.TransportError):
+    except (OSError, httpx.TransportError) as exc:
+        if _caused_by_verification(exc):
+            # httpx wraps the certificate error in a ConnectError.
+            return Observation(State.CRITICAL, "tls_verification_failed")
         return Observation(State.CRITICAL, "service_unreachable")
     except (ValueError, httpx.HTTPError):
         return Observation(State.UNKNOWN, "service_contract_error")
