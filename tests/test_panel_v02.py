@@ -39,7 +39,7 @@ def test_config_policy_overrides_panel_and_locks_the_form(tmp_path):
     scheduler,store=build(tmp_path,running=(701,702),offline=(703,))
     client=TestClient(create_app(scheduler),base_url="https://fixture.invalid")
     text=client.get("/machines",auth=AUTH).text
-    row=lambda name: re.search(r'<details class="row" id="machines-[^"]+">(?:(?!</details>).)*'+name+r'(?:(?!</details>).)*</details>',text,re.S).group(0)
+    row=lambda name: re.search(r'<details class="mc [A-Z_]+" id="machines-[^"]+">(?:(?!</details>).)*'+name+r'(?:(?!</details>).)*</details>',text,re.S).group(0)
     assert 'b OK' in row("alpha") and "Stan zgodny" in row("alpha") and "(konfiguracja)" in row("alpha")
     assert 'b EXPECTED_OFFLINE' in row("gamma") and "<form" not in row("gamma")
     assert "Polityka ustawiona w konfiguracji" in row("beta")
@@ -55,27 +55,29 @@ def test_config_policy_overrides_panel_and_locks_the_form(tmp_path):
 def test_dashboard_groups_same_reason_into_one_row_and_counts_tiles(tmp_path):
     scheduler,_=build(tmp_path,running=(701,702),offline=(703,))
     text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/",auth=AUTH).text
-    attention=text[text.index("Wymagają uwagi"):text.index("Aktywne incydenty")]
+    attention=text[text.index("Wymagają uwagi"):text.index('aria-label="Podsumowanie źródeł"')]
     # 704 and 705 have no policy: one grouped row, not two
-    assert attention.count('class="row group"')==1 and "Maszyny: 2 obiekty" in attention
+    assert attention.count('class="row group UNKNOWN"')==1 and "Maszyny: 2 obiekty" in attention
     assert "Czeka na politykę stanu" in attention and "delta" in attention and "epsilon" in attention
-    tiles=text[text.index('class="tiles summary"'):text.index("Wymagają uwagi")]
-    assert tiles.count('class="tile"')==5
-    machines=tiles[tiles.index("Maszyny"):tiles.index("Kopie zapasowe")]
-    assert re.search(r'OK <b>3</b>.*Kryt\. <b>0</b>.*Brak <b>2</b>',machines)
-    # unconfigured sources are named, and the overall state explains itself
-    assert "Luka: źródło nieskonfigurowane" in tiles and "Sentinel: źródło nieskonfigurowane" in text
-    assert re.search(r'Stan ogólny: <span class="state UNKNOWN">Brak danych',text)
+    kpis=text[text.index('aria-label="Podsumowanie źródeł"'):]
+    assert kpis.count('class="kpi"')==4
+    machines=kpis[kpis.index("Maszyny"):kpis.index("Kopie zapasowe")]
+    # 3 of 5 OK (2 running + 1 intended offline); the two without policy are not counted as OK
+    assert '3<small>z 5 sprawnych</small>' in machines and 'big UNKNOWN' in machines
+    assert "źródło nieskonfigurowane" in kpis and "luki monitoringu" in text
+    assert '<h1 class="UNKNOWN">2 bez danych</h1>' in text and 'aria-label="3 z 5 obiektów sprawnych' in text
 
 
 def test_overall_is_worst_monitored_state_and_gaps_are_counted_apart(tmp_path):
     scheduler,_=build(tmp_path,running=(701,702,704,705),offline=(703,))
     text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/",auth=AUTH).text
     # every monitored object is fine; four unconfigured sources are gaps, not an UNKNOWN overall state
-    assert 'Stan ogólny: <span class="state OK">Sprawny</span> · 4 luki monitoringu' in text
-    gaps=text[text.index("Luki monitoringu</h2>"):text.index("Aktywne incydenty")]
+    assert '<h1 class="OK">Wszystko działa</h1>' in text and "4 luki monitoringu" in text
+    assert 'href="/settings#luki"' in text and "Wymagają uwagi" not in text
+    settings=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/settings",auth=AUTH).text
+    gaps=settings[settings.index('id="luki"'):]
     assert gaps.count('<details class="row gap">')==4 and "Co zamknie lukę" in gaps
-    assert "Token Hubu tylko do odczytu" in gaps and 'class="why"' not in text
+    assert "Token Hubu tylko do odczytu" in gaps
 
 
 def test_no_monitored_source_at_all_is_unknown(tmp_path):
@@ -84,7 +86,8 @@ def test_no_monitored_source_at_all_is_unknown(tmp_path):
     p.chmod(0o600)
     settings=Settings(tmp_path/"db.sqlite",panel=PanelSettings("operator",p))
     text=TestClient(create_app(build_scheduler(settings,Store(settings.database))),base_url="https://fixture.invalid").get("/",auth=AUTH).text
-    assert 'Stan ogólny: <span class="state UNKNOWN">Brak danych</span> · 5 luk monitoringu' in text
+    assert '<h1 class="UNKNOWN">Brak danych</h1>' in text and "5 luk monitoringu" in text
+    assert 'aria-label="Brak monitorowanych obiektów: brak danych"' in text
 
 
 def test_real_unknown_still_counts_in_overall(tmp_path):
@@ -93,8 +96,8 @@ def test_real_unknown_still_counts_in_overall(tmp_path):
                           services=(ServiceSettings("svc-never","obj","tcp","fixture.invalid",port=1),))
     store.register(scheduler.settings.services[0].spec())
     text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/",auth=AUTH).text
-    assert 'Stan ogólny: <span class="state UNKNOWN">Brak danych</span> · 3 luki monitoringu' in text
-    assert "Usługi: 1 brak danych" in text
+    assert '<h1 class="UNKNOWN">1 bez danych</h1>' in text and "3 luki monitoringu" in text
+    assert "svc-never" in text[text.index("Wymagają uwagi"):]
 
 
 def test_known_gaps_from_configuration_are_listed(tmp_path):
@@ -105,7 +108,9 @@ def test_known_gaps_from_configuration_are_listed(tmp_path):
     settings=Settings(tmp_path/"db.sqlite",panel=PanelSettings("operator",p),
                       known_gaps=(KnownGap("Fixture health","Firewall drops BMS.","Allow the BMS address."),))
     text=TestClient(create_app(build_scheduler(settings,Store(settings.database))),base_url="https://fixture.invalid").get("/",auth=AUTH).text
-    assert "Fixture health" in text and "Allow the BMS address." in text and "6 luk monitoringu" in text
+    assert "6 luk monitoringu" in text
+    text=TestClient(create_app(build_scheduler(settings,Store(settings.database))),base_url="https://fixture.invalid").get("/settings",auth=AUTH).text
+    assert "Fixture health" in text and "Allow the BMS address." in text
 
 
 def test_lists_put_problems_first_ok_next_and_intended_offline_last(tmp_path):
@@ -118,8 +123,8 @@ def test_lists_put_problems_first_ok_next_and_intended_offline_last(tmp_path):
 def test_machine_rows_show_bars_and_never_draw_missing_metrics_as_zero(tmp_path):
     scheduler,_=build(tmp_path,running=(701,702),offline=(703,))
     text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/machines",auth=AUTH).text
-    assert 'title="RAM 50.0%"' in text and '<i style="width:50%"></i>' in text
-    assert 'title="CPU: brak danych"' in text and '<i style="width:0%"></i>' not in text
+    assert 'title="RAM 50.0%"' in text and 'style="width:50%"' in text
+    assert 'title="CPU: brak danych"' in text and 'width:0%' not in text
     assert "2 min temu" in text and "<time" in text
     assert "2 godz. 0 min" in text  # uptime in details
 
@@ -135,7 +140,7 @@ def test_states_carry_a_symbol_and_text_not_only_colour(tmp_path):
 def test_navigation_has_phone_menu_and_problem_counts(tmp_path):
     scheduler,_=build(tmp_path)
     text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/services",auth=AUTH).text
-    assert '<details class="menu"><summary>Usługi</summary>' in text and '<nav class="side"' in text
+    assert '<details class="menu"><summary aria-label="Menu: Usługi">' in text and '<nav class="deskn"' in text
     for key,label in SECTIONS:
         assert text.count(f'<a href="/{key}"')==2
     # five guests without policy -> the Machines link carries a count of 5

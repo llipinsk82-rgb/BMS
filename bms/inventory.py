@@ -34,3 +34,30 @@ def machine_state(actual: str, expected: str, source_available: bool = True) -> 
     if actual != expected and expected != "any":
         return State.CRITICAL, "unexpected_machine_state"
     return State.OK, "expected_state"
+
+
+# Resource usage thresholds (CPU, RAM, disk, storage), in percent.
+USAGE_WARNING = 80.0
+USAGE_CRITICAL = 90.0
+
+
+def _ratio(used, total):
+    if type(used) in (int, float) and type(total) in (int, float) and math.isfinite(used) and math.isfinite(total) and total > 0:
+        return max(0.0, min(100.0, 100 * used / total))
+    return None
+
+
+def usage(metrics: dict) -> tuple[float | None, float | None, float | None]:
+    """(cpu, ram, disk) in percent from raw source metrics; None means no data, never 0%."""
+    metrics = metrics if isinstance(metrics, dict) else {}
+    cpu = metrics.get("cpu_percent")
+    cpu = max(0.0, min(100.0, float(cpu))) if type(cpu) in (int, float) and math.isfinite(cpu) else None
+    return (cpu, _ratio(metrics.get("memory_used_bytes"), metrics.get("memory_capacity_bytes")),
+            _ratio(metrics.get("filesystem_used_bytes"), metrics.get("filesystem_capacity_bytes")))
+
+
+def usage_state(value: float | None) -> State | None:
+    """WARNING from 80 %, CRITICAL from 90 %; None when there is no value (no judgement, not OK)."""
+    if value is None:
+        return None
+    return State.CRITICAL if value >= USAGE_CRITICAL else State.WARNING if value >= USAGE_WARNING else State.OK

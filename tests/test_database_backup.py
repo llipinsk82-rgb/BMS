@@ -15,7 +15,7 @@ def test_online_backup_integrity_and_isolated_restore(tmp_path):
     backup = source.backup(tmp_path / "backup.sqlite3")
     assert backup.stat().st_mode & 0o777 == 0o600
     assert verify_database(backup) == {
-        "schema_version": 6, "checks": 1, "samples": 1, "incidents": 0
+        "schema_version": 7, "checks": 1, "samples": 1, "incidents": 0
     }
     restored = tmp_path / "restored.sqlite3"
     shutil.copyfile(backup, restored)

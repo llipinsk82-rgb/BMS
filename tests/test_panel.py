@@ -86,18 +86,19 @@ def test_dashboard_names_problem_objects_with_freshness(tmp_path):
     scheduler=services_fixture(tmp_path)
     client=TestClient(create_app(scheduler),base_url="https://fixture.invalid")  # no lifespan: no live probes
     text=client.get("/",auth=("operator","synthetic-long-password")).text
-    problems=text[text.index("Wymagają uwagi"):text.index("Aktywne incydenty")]
+    problems=text[text.index("Wymagają uwagi"):text.index('aria-label="Podsumowanie źródeł"')]
     assert "svc-c-down" in problems and "svc-b-never" in problems and "svc-a-ok" not in problems
     assert problems.index("svc-c-down")<problems.index("svc-b-never")
     assert "Jeszcze nie sprawdzono" in problems and "brak odczytu" in problems
     assert "najstarszy odczyt" in text
-    # status line, then the five tiles, then the problem rows
-    assert text.index('class="status"')<text.index('class="tiles summary"')<text.index("Wymagają uwagi")
+    # hero (ring + headline), then the problems, then the KPI card: problems first
+    assert text.index('class="card hero span"')<text.index("Wymagają uwagi")<text.index('aria-label="Podsumowanie źródeł"')
+    assert ">1 problem</h1>" in text
 
 def test_every_list_row_expands_to_labelled_details(tmp_path):
     scheduler=services_fixture(tmp_path)
     client=TestClient(create_app(scheduler),base_url="https://fixture.invalid")  # no lifespan: no live probes
     text=client.get("/services",auth=("operator","synthetic-long-password")).text
-    assert text.count('<details class="row"')==3 and "<table" not in text
+    assert len(re.findall(r'<details class="row [A-Z_]+" id="services-',text))==3 and "<table" not in text
     assert text.count("<dt>Odczyt</dt>")==3
     assert "Połączenie TCP nawiązane." in text and "Kod kontroli: tcp_connected" not in text
