@@ -121,8 +121,12 @@ async def probe_service(config: ServiceSettings, *, transport=None):
                                    {"days_until_expiry":days})
             finally:
                 writer.close()
-                # Closing is bounded by the enclosing timeout.
-                await writer.wait_closed()
+                # Closing is bounded by the enclosing timeout. A close error (e.g. a TLS server
+                # greeting that arrives after close_notify) must not override the result.
+                try:
+                    await writer.wait_closed()
+                except OSError:
+                    pass
     except (TimeoutError, httpx.TimeoutException):
         return Observation(State.CRITICAL, "service_timeout")
     except ssl.SSLCertVerificationError:
