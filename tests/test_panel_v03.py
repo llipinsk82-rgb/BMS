@@ -33,8 +33,8 @@ def build(tmp_path,observations,services=(),running=(801,802,803)):
     return build_scheduler(settings,store),store
 
 
-def snapshot(warm=0.5,hot=0.5,cool=0.5):
-    return {"fixture/qemu/801":("running",metrics(ram=warm)),"fixture/qemu/802":("running",metrics(ram=hot)),
+def snapshot(warm=0.5,hot=0.5,cool=0.5,hot_disk=0.5):
+    return {"fixture/qemu/801":("running",metrics(ram=warm)),"fixture/qemu/802":("running",metrics(ram=hot,disk=hot_disk)),
             "fixture/qemu/803":("running",metrics(ram=cool))}
 
 
@@ -53,18 +53,18 @@ def test_usage_thresholds_amber_from_80_red_from_90():
 
 def test_machine_state_follows_thresholds_and_headline_counts(tmp_path):
     now=utc_now()
-    scheduler,_=build(tmp_path,[(now-60,snapshot(warm=.85,hot=.95,cool=.40))])
+    scheduler,_=build(tmp_path,[(now-60,snapshot(warm=.85,hot_disk=.95,cool=.40))])
     text=get(scheduler,"/").text
-    # one CRITICAL (95 %) -> red headline; the 85 % one is a watch card, not in the problem list
+    # one CRITICAL (disk 95 %) -> red headline; the 85 % one is a watch card, not in the problem list
     assert '<h1 class="CRITICAL">1 problem</h1>' in text and "1 do obserwacji" in text
     problems=text[text.index("Wymagają uwagi"):text.index('aria-label="Podsumowanie źródeł"')]
-    assert "hot" in problems and "RAM 95% ≥ 90%" in problems and "warm" not in problems
+    assert "hot" in problems and "Dysk 95% ≥ 90%" in problems and "warm" not in problems
     assert "DO OBSERWACJI" in text and "KRYTYCZNE" in text and ">85%</span>" in text
     assert 'aria-label="1 z 3 obiektów sprawnych, 1 do obserwacji, 1 krytycznych, 0 bez danych"' in text
     machines=get(scheduler,"/machines").text
     assert re.search(r'<details class="mc WARNING" id="machines-fixture/qemu/801">',machines)
     assert re.search(r'<details class="mc CRITICAL" id="machines-fixture/qemu/802">',machines)
-    assert 'class="mt lv-WARNING" title="RAM 85.0%"' in machines
+    assert 'class="mt lv-WARNING" title="RAM 85.0% (Proxmox, z cache gościa)"' in machines
 
 
 def test_only_warnings_headline_says_to_watch(tmp_path):
@@ -109,7 +109,7 @@ def test_unknown_never_green_anywhere():
 
 def test_machine_history_is_stored_and_drawn(tmp_path):
     now=utc_now()
-    scheduler,store=build(tmp_path,[(now-5*3600,snapshot(hot=.95)),(now-3600*2,snapshot(hot=.85)),(now-60,snapshot())])
+    scheduler,store=build(tmp_path,[(now-5*3600,snapshot(hot=.95,hot_disk=.95)),(now-3600*2,snapshot(hot=.85)),(now-60,snapshot())])
     rows=store.object_history("machines",now-86400,"fixture/qemu/802")
     assert [round(r["ram"]) for r in rows]==[95,85,50] and rows[0]["actual_state"]=="running"
     text=get(scheduler,"/").text
@@ -167,10 +167,11 @@ def test_sparkline_draws_thresholds_and_describes_itself():
     points=[(now-86400+i*1800,78+i*0.25) for i in range(48)]
     svg,trend=sparkline(points,now,"WARNING","RAM","vm-x")
     assert svg.count('stroke-dasharray="3 4"')==2 and "<polyline" in svg and "<circle" in svg
-    assert 'role="img" aria-label="RAM vm-x przez 24 godziny: od 78 do 90 procent"' in svg
-    assert trend=="Rośnie od 24 h"
+    assert 'role="img" aria-label="RAM vm-x, historia od 24 h: z 78 do 90 procent"' in svg
+    assert trend=="Rośnie od 24 h" and "<rect" not in svg  # full day: no "no data" area
     empty,trend=sparkline([],now,"WARNING","RAM","vm-x")
-    assert "<polyline" not in empty and "Za mało historii" in empty and trend=="Historia 24 h niepełna"
+    assert "<polyline" not in empty and "Za mało danych" in empty and trend=="Za mało danych"
+    assert 'aria-label="RAM vm-x: za mało danych, brak historii"' in empty
 
 
 def test_sparkline_breaks_line_over_gaps():
@@ -206,3 +207,67 @@ def test_every_section_renders_and_svgs_are_labelled(tmp_path):
             assert 'aria-hidden="true"' in svg or ('role="img"' in svg and "aria-label=" in svg)
         for s in re.findall(r'<span class="strip[^"]*"[^>]*>',text):
             assert "aria-label=" in s or "BEZ HISTORII" in text or "LUKA" in text
+
+
+# ---------------------------------------------------------------- v0.3.1: honest history span
+
+def test_trend_reports_real_span_not_24h():
+    now=1_800_000_000.0
+    # 18 minutes of flat readings: never "Stabilnie od 24 h"
+    svg,trend=sparkline([(now-18*60+i*60,85.0) for i in range(18)],now,"WARNING","RAM","x")
+    assert trend=="Za mało danych (od 18 min)" and "24 h" not in trend
+    assert "Za mało danych (od 18 min)" in svg and '<rect x="0"' in svg
+    # 3 hours of flat readings: real span, and the earlier 21 h are drawn as "no data"
+    svg,trend=sparkline([(now-3*3600+i*60,85.0) for i in range(180)],now,"WARNING","RAM","x")
+    assert trend=="Stabilnie od 3 godz." and "brak danych" in svg
+    assert 'aria-label="RAM x, historia od 3 godz.: z 85 do 85 procent"' in svg
+    x0=float(re.search(r'<rect x="0" y="0" width="([0-9.]+)"',svg).group(1))
+    assert 275<x0<280  # 21/24 of 318 px
+
+
+def test_dashboard_watch_card_never_claims_24h_with_minutes_of_history(tmp_path):
+    now=utc_now()
+    scheduler,_=build(tmp_path,[(now-600,snapshot(warm=.85)),(now-60,snapshot(warm=.85))])
+    text=get(scheduler,"/").text
+    assert "od 24 h" not in text and "Za mało danych (od 10 min)" in text
+
+
+# ---------------------------------------------------------------- v0.3.1: VM RAM includes the guest cache
+
+def test_usage_level_caps_cache_inclusive_ram():
+    from bms.inventory import usage_level, ram_includes_cache
+    assert usage_level(10,91,20,ram_cached=True)==State.WARNING
+    assert usage_level(10,91,20)==State.CRITICAL
+    assert usage_level(10,91,95,ram_cached=True)==State.CRITICAL  # disk still counts fully
+    assert usage_level(None,None,None) is None
+    assert ram_includes_cache("qemu") and not ram_includes_cache("lxc") and not ram_includes_cache("node")
+
+
+def test_vm_ram_91_percent_from_proxmox_is_watch_with_label_not_critical(tmp_path):
+    now=utc_now()
+    scheduler,_=build(tmp_path,[(now-60,snapshot(hot=.91))])
+    text=get(scheduler,"/").text
+    assert '<h1 class="WARNING">1 do obserwacji</h1>' in text and "KRYTYCZNE" not in text
+    assert "RAM z cache" in text and "z cache gościa, maks. obserwacja" in text
+    assert 'class="use lv-WARNING"' in text and 'class="use lv-CRITICAL"' not in text
+    machines=get(scheduler,"/machines").text
+    card=re.search(r'<details class="mc ([A-Z_]+)" id="machines-fixture/qemu/802">(.*?)</details>',machines,re.S)
+    assert card.group(1)=="WARNING"
+    assert "RAM z cache 91% ≥ 80%" in card.group(2) and "<dt>RAM (Proxmox, z cache)</dt>" in card.group(2)
+    assert 'class="mt lv-WARNING" title="RAM 91.0% (Proxmox, z cache gościa)"><span>RAM*</span>' in card.group(2)
+
+
+def test_lxc_and_node_ram_thresholds_unchanged(tmp_path):
+    p=tmp_path/"password"
+    p.write_text("synthetic-long-password")
+    p.chmod(0o600)
+    source=ProxmoxSettings("fixture","https://fixture.invalid","fixture@pve!monitor",tmp_path/"missing",expected_running=(901,))
+    settings=Settings(tmp_path/"db.sqlite",panel=PanelSettings("operator",p),proxmox=source)
+    store=Store(settings.database)
+    objects=[InventoryObject("fixture/lxc/901","lxc","ct-a"),InventoryObject("fixture/node/n1","node","n1")]
+    store.apply_inventory("fixture",objects,utc_now()-60,observations={
+        "fixture/lxc/901":("running",metrics(ram=.91)),"fixture/node/n1":("online",metrics(ram=.92))})
+    text=get(build_scheduler(settings,store),"/machines").text
+    for key in ("fixture/lxc/901","fixture/node/n1"):
+        card=re.search(r'<details class="mc ([A-Z_]+)" id="machines-'+key+r'">(.*?)</details>',text,re.S)
+        assert card.group(1)=="CRITICAL" and "z cache" not in card.group(2) and "<dt>RAM</dt>" in card.group(2)

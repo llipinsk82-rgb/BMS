@@ -270,6 +270,16 @@ After deployment or upgrade:
 6. Reboot the host or container: BMS starts without manual action.
 7. Record tag, full SHA, Python version and `requirements.lock` hash.
 
+`scripts/bms-smoke.py` (standard library only, GET requests only, never prints
+the password) automates 1–2 for the v0.3 markup and also checks the CSP, the six
+font files, the dashboard ring, the "NA ŻYWO" marker, headline, KPI rows, 24 h
+strips and the Telegram/Watchdog state in Ustawienia. Exit code 0 = all PASS:
+
+```sh
+python3 scripts/bms-smoke.py --url https://127.0.0.1:8765 --server-name <panel-name> \
+  --cafile /etc/bms/tls/panel.crt --password-file /etc/bms/credentials/panel-password --panel --channels
+```
+
 ## 8. Panel
 
 Polish UI, eight sections: Pulpit (dashboard), Maszyny, Kopie zapasowe, Usługi,
@@ -301,6 +311,15 @@ Panel v0.3 layout (server-rendered HTML/CSS and inline SVG, no JavaScript):
 - Resource thresholds (CPU, RAM, disk, storage): WARNING (amber) from 80 %,
   CRITICAL (red) from 90 %. A threshold never hides a CRITICAL policy result or
   a missing policy (UNKNOWN).
+- VM (QEMU) RAM comes from Proxmox (`mem`, derived from the balloon driver's
+  free memory) and includes the guest page cache. No read-only endpoint
+  (PVEAuditor, VM.GuestAgent.Audit) exposes the guest's MemAvailable, so VM RAM
+  is labelled "RAM (Proxmox, z cache)" / "RAM*" and on its own gives at most
+  WARNING, never CRITICAL. LXC and node RAM exclude the cache and use the full
+  thresholds.
+- Trend cards state the real length of the stored history ("od 18 min",
+  "od 3 godz.", "od 24 h"); under 1 h they say "Za mało danych", and the part of
+  the 24 h axis before the first reading is shaded as having no data.
 - 24 h strips: one bar per hour, colour = worst stored state in that hour.
   An hour without samples is grey ("brak próbek"), never green. Machine samples
   are judged with today's expected-state policy. Strips, rings and sparklines

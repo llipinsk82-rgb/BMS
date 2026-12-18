@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse, Response
 from .models import State, utc_now, validate_id
-from .inventory import machine_state, usage, usage_state, USAGE_WARNING, USAGE_CRITICAL
+from .inventory import machine_state, usage, usage_state, usage_level, ram_includes_cache, USAGE_WARNING, USAGE_CRITICAL
 from .adapters.sentinel import assess_agent
 
 SECTIONS=(("dashboard","Pulpit"),("machines","Maszyny"),("backups","Kopie zapasowe"),
@@ -362,14 +362,22 @@ def duration(seconds):
     return f"{days} d {rest//3600} godz." if days else f"{rest//3600} godz. {rest%3600//60} min"
 
 
-def meter(label,value):
+def capped(value,cached=False):
+    """Threshold level name of one value; cache-inclusive RAM never goes above WARNING."""
+    level=usage_state(value)
+    return ("WARNING" if cached and level==State.CRITICAL else level.value)
+
+
+def meter(label,value,cached=False):
     """Label, 4 px bar and number. Missing data shows a dash over a dotted track, never an empty (0%) bar."""
     if value is None:
         return (f'<span class="mt none" title="{e(label)}: brak danych"><span>{e(label)}</span>'
                 f'<span class="track"></span><span class="mv">—</span></span>')
     value=max(0.0,min(100.0,value))
-    level=usage_state(value).value
-    return (f'<span class="mt lv-{level}" title="{e(label)} {value:.1f}%"><span>{e(label)}</span>'
+    level=capped(value,cached)
+    title=f"{label} {value:.1f}%"+(" (Proxmox, z cache gościa)" if cached else "")
+    label=label+"*" if cached else label
+    return (f'<span class="mt lv-{level}" title="{e(title)}"><span>{e(label)}</span>'
             f'<span class="track"><i class="lv-{level}" style="width:{value:.0f}%"></i></span><span class="mv lv-{level}">{value:.0f}%</span></span>')
 
 
@@ -393,7 +401,7 @@ def get_machines(scheduler,now):
         if fresh:
             # Resource thresholds: WARNING from 80 %, CRITICAL from 90 %. They never hide a CRITICAL
             # policy result and never turn missing data or an intended state into a problem-free one.
-            level=max((usage_state(v) for v in usage(row["metrics"]) if v is not None),key=lambda s:-severity(s),default=None)
+            level=usage_level(*usage(row["metrics"]),ram_cached=ram_includes_cache(row["kind"]))
             if level in (State.WARNING,State.CRITICAL) and (st==State.OK or (level==State.CRITICAL and st!=State.CRITICAL)):
                 st,why=level,"usage_critical" if level==State.CRITICAL else "usage_high"
         result.append(dict(row,expected_state=expected,policy_source="config" if configured else "panel",
@@ -481,15 +489,16 @@ class Item:
     group: str = ""
     strip: str = ""
     object_id: str | None = None
+    ram_cached: bool = False
 
 
-def usage_note(cpu,ram,disk,storage=False):
+def usage_note(cpu,ram,disk,storage=False,ram_cached=False):
     """Worst resource at or above the warning threshold, as one short line."""
-    names=(("Zajęte",disk),) if storage else (("CPU",cpu),("RAM",ram),("Dysk",disk))
-    hits=[(value,label) for label,value in names if value is not None and value>=USAGE_WARNING]
+    names=(("Zajęte",disk,False),) if storage else (("CPU",cpu,False),("RAM z cache" if ram_cached else "RAM",ram,ram_cached),("Dysk",disk,False))
+    hits=[(capped(value,cached)=="CRITICAL",value,label) for label,value,cached in names if value is not None and value>=USAGE_WARNING]
     if not hits:return None
-    value,label=max(hits)
-    return f"{label} {value:.0f}% ≥ {USAGE_CRITICAL if value>=USAGE_CRITICAL else USAGE_WARNING:.0f}%"
+    crit,value,label=max(hits)
+    return f"{label} {value:.0f}% ≥ {USAGE_CRITICAL if crit else USAGE_WARNING:.0f}%"
 
 
 def machine_group(r):
@@ -502,6 +511,7 @@ def machine_items(machines,csrf):
     for r in machines:
         cpu,ram,disk=usage(r["display_metrics"])
         m=r["display_metrics"]
+        cached=ram_includes_cache(r["kind"])
         guest=r["kind"] in ("qemu","lxc")
         storage=r["kind"]=="storage"
         details=[("Stan",state(r["display_state"])),("Powód",reason(r["display_reason"])),
@@ -510,7 +520,9 @@ def machine_items(machines,csrf):
             source="konfiguracja" if r["policy_source"]=="config" else "panel"
             details.append(("Oczekiwany stan",f'{e(LABELS[r["expected_state"]])} <span class="muted">({source})</span>'))
         details+=[("CPU",e(f"{cpu:.1f}%" if cpu is not None else "—")),
-                  ("RAM",e(f'{percent(m.get("memory_used_bytes"),m.get("memory_capacity_bytes"))} · {size(m.get("memory_used_bytes"))} z {size(m.get("memory_capacity_bytes"))}')),
+                  ("RAM (Proxmox, z cache)" if cached else "RAM",e(f'{percent(m.get("memory_used_bytes"),m.get("memory_capacity_bytes"))} · {size(m.get("memory_used_bytes"))} z {size(m.get("memory_capacity_bytes"))}')
+                   +(' <span class="muted">— obejmuje cache gościa; brak odczytu z gościa przez token tylko do odczytu, '
+                     'więc sam RAM daje najwyżej stan obserwacji</span>' if cached else "")),
                   ("Dysk" if guest or r["kind"]=="node" else "Storage",
                    e(f'{percent(m.get("filesystem_used_bytes"),m.get("filesystem_capacity_bytes"))} · {size(m.get("filesystem_used_bytes"))} z {size(m.get("filesystem_capacity_bytes"))}')),
                   ("Progi",e(f"obserwacja od {USAGE_WARNING:.0f}%, krytyczny od {USAGE_CRITICAL:.0f}%")),
@@ -523,11 +535,11 @@ def machine_items(machines,csrf):
             form=(f'<form method="post" action="/machine-policy"><input type="hidden" name="csrf" value="{e(csrf)}">'
                   f'<input type="hidden" name="object_id" value="{e(r["object_id"])}">'
                   f'<select name="expected_state" aria-label="Oczekiwany stan">{options}</select><button>Zapisz politykę</button></form>')
-        metrics=[meter("Zajęte",disk)] if storage else [meter("CPU",cpu),meter("RAM",ram),meter("Dysk",disk)]
-        note=usage_note(cpu,ram,disk,storage) if r["display_reason"] in ("usage_high","usage_critical") else None
+        metrics=[meter("Zajęte",disk)] if storage else [meter("CPU",cpu),meter("RAM",ram,cached),meter("Dysk",disk)]
+        note=usage_note(cpu,ram,disk,storage,cached) if r["display_reason"] in ("usage_high","usage_critical") else None
         items.append(Item("machines",r["object_id"],r["name"],KINDS.get(r["kind"],r["kind"]),str(r["display_state"]),
                           r["display_reason"],r["observed_at"],details,metrics,form,note=note,group=machine_group(r),
-                          object_id=r["object_id"]))
+                          object_id=r["object_id"],ram_cached=cached and ram is not None))
     return items
 
 
@@ -660,7 +672,8 @@ def judged_machine_sample(row,kind,expected):
         st,_=machine_state(actual,expected,True) if expected in ("pending","running","stopped","any") else (State.UNKNOWN,"")
     else:
         st=State.OK if actual in ("online","available") else State.UNKNOWN
-    level=max((usage_state(v) for v in (row["cpu"],row["ram"],row["disk"]) if v is not None),key=severity_rank,default=None)
+    # Stored VM RAM is always Proxmox's value (guest cache included): capped at WARNING like the live view.
+    level=usage_level(row["cpu"],row["ram"],row["disk"],ram_cached=ram_includes_cache(kind))
     if level in (State.WARNING,State.CRITICAL) and (st==State.OK or level==State.CRITICAL):
         return level
     return st
@@ -726,21 +739,40 @@ def sparkline(points,now,level,label,name):
         if len(seg)>1:
             parts.append(f'<polygon points="{seg[0][0]},{H} {pts} {seg[-1][0]},{H}" fill="{colour}" fill-opacity=".10"></polygon>')
             parts.append(f'<polyline points="{pts}" fill="none" stroke="{colour}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>')
+    # How much history there really is: from the first stored reading in the window to now.
+    first=min((at for at,value in points if value is not None and start<=at<=now),default=None)
+    span=now-first if first is not None else 0
+    enough=len(values)>=2 and span>=HOUR
+    if first is not None and span<DAY-HOUR:
+        # Before the first reading there is no data: hatch it, never draw it as part of the line.
+        x0=round(max(0.0,(first-start)/DAY*W),1)
+        parts.insert(0,f'<rect x="0" y="0" width="{x0}" height="{H}" fill="#1a2028" fill-opacity=".55"></rect>')
+        if x0>=90 and enough:
+            parts.append(f'<text x="{x0/2:.1f}" y="{H-8}" text-anchor="middle" fill="#6b7482" font-family="Inter, sans-serif" font-size="11">brak danych</text>')
     if values:
         lx,ly=segments[-1][-1]
         parts.append(f'<circle cx="{lx}" cy="{ly}" r="3.5" fill="{colour}"></circle>')
-    if len(values)<2:
-        parts.append(f'<text x="{W/2}" y="{H/2+4}" text-anchor="middle" fill="#6b7482" font-family="Inter, sans-serif" font-size="12">Za mało historii 24 h</text>')
-        spoken=f"{label} {name}: za mało historii z ostatnich 24 godzin"
+    since=history_span(span)
+    if not enough:
+        text="Za mało danych"+(f" ({since})" if first is not None else "")
+        parts.append(f'<text x="{W/2}" y="{H/2+4}" text-anchor="middle" fill="#8a94a3" font-family="Inter, sans-serif" font-size="12">{e(text)}</text>')
+        spoken=f"{label} {name}: za mało danych"+(f", historia {since}" if first is not None else ", brak historii")
+        trend=text
     else:
-        spoken=f"{label} {name} przez 24 godziny: od {values[0]:.0f} do {values[-1]:.0f} procent"
-    svg=(f'<svg width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="{e(spoken)}">'+"".join(parts)+'</svg>')
-    if len(values)<2:
-        trend="Historia 24 h niepełna"
-    else:
+        spoken=f"{label} {name}, historia {since}: z {values[0]:.0f} do {values[-1]:.0f} procent"
         delta=values[-1]-values[0]
-        trend="Rośnie od 24 h" if delta>=3 else "Spada od 24 h" if delta<=-3 else "Stabilnie od 24 h"
+        trend=("Rośnie" if delta>=3 else "Spada" if delta<=-3 else "Stabilnie")+f" {since}"
+    svg=(f'<svg width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="{e(spoken)}">'+"".join(parts)+'</svg>')
     return svg,trend
+
+
+def history_span(seconds):
+    """'od 18 min', 'od 3 godz.' or 'od 24 h' — the real length of the stored history."""
+    if seconds>=DAY-HOUR/2:
+        return "od 24 h"
+    if seconds>=HOUR:
+        return f"od {int(seconds//HOUR)} godz."
+    return f"od {max(1,int(seconds//60))} min"
 
 
 def ring(counts,total):
@@ -797,7 +829,7 @@ def machine_card(item,now):
             f'<span class="mh">{badge(item.state)}<span><span class="name">{e(item.name)}</span>'
             f'<span class="sub">{e(item.kind)} · {sub}</span></span>{ago(item.observed_at,now)}</span>'
             f'<span class="meters">{"".join(item.metrics or ())}</span>'
-            f'<span class="mf"><span>Ostatnie 24 h</span>{item.strip}</span></summary>'
+            f'<span class="mf"><span>Ostatnie 24 h{"<br>* RAM z Proxmox, z cache gościa" if item.ram_cached else ""}</span>{item.strip}</span></summary>'
             f'<div class="more"><dl>{details}</dl>{item.form}</div></details>')
 
 
@@ -868,16 +900,20 @@ def watch_cards(items,machines_by_id,store,now):
         r=machines_by_id.get(item.object_id)
         if r is None or item.state not in ("WARNING","CRITICAL") or item.reason not in ("usage_high","usage_critical"):continue
         cpu,ram,disk=usage(r["display_metrics"])
+        cached=ram_includes_cache(r["kind"])
         storage=r["kind"]=="storage"
-        for label,column,value in ((("Zajęte","disk",disk),) if storage else (("CPU","cpu",cpu),("RAM","ram",ram),("Dysk","disk",disk))):
+        for label,column,value,c in ((("Zajęte","disk",disk,False),) if storage else
+                                     (("CPU","cpu",cpu,False),("RAM z cache" if cached else "RAM","ram",ram,cached),("Dysk","disk",disk,False))):
             if value is not None and value>=USAGE_WARNING:
-                rows.append((value,item,label,column))
+                rows.append((value,item,label,column,c))
     rows.sort(key=lambda x:-x[0])
-    for value,item,label,column in rows:
-        level="CRITICAL" if value>=USAGE_CRITICAL else "WARNING"
+    for value,item,label,column,cached in rows:
+        level=capped(value,cached)
         history=[(h["observed_at"],h[column]) for h in store.object_history("machines",now-DAY,item.object_id)]
         svg,trend=sparkline(history,now,level,label,item.name)
         threshold=USAGE_CRITICAL if level=="CRITICAL" else USAGE_WARNING
+        if cached:
+            trend+=" · z cache gościa, maks. obserwacja"
         cards.append(f'<section class="card {level}"><div class="wh"><div class="wl"><span class="lab">{"KRYTYCZNE" if level=="CRITICAL" else "DO OBSERWACJI"}</span>'
                      f'<a class="wt" href="/machines#machines-{e(item.key)}" style="color:inherit">{e(item.name)} · {e(label)}</a>'
                      f'<span class="ws">{e(trend)} · próg {threshold:.0f}%</span></div><span class="wv">{value:.0f}%</span></div>'
@@ -889,16 +925,17 @@ def top_usage(machines,limit=4):
     entries=[]
     for r in machines:
         cpu,ram,disk=usage(r["display_metrics"])
+        cached=ram_includes_cache(r["kind"])
         if r["kind"]=="storage":
-            entries.append((disk,r["name"],"zajęte"))
+            entries.append((disk,r["name"],"zajęte",False))
         else:
-            entries+=[(cpu,r["name"],"CPU"),(ram,r["name"],"RAM"),(disk,r["name"],"dysk")]
+            entries+=[(cpu,r["name"],"CPU",False),(ram,r["name"],"RAM z cache" if cached else "RAM",cached),(disk,r["name"],"dysk",False)]
     entries=sorted((x for x in entries if x[0] is not None),key=lambda x:-x[0])[:limit]
     if not entries:
         return '<p class="empty">Brak odczytów zajęcia zasobów.</p>'
     out=[]
-    for value,name,label in entries:
-        level=usage_state(value).value
+    for value,name,label,cached in entries:
+        level=capped(value,cached)
         out.append(f'<div class="use lv-{level}"><div class="ut"><span class="un">{e(name)} <span>· {e(label)}</span></span>'
                    f'<span class="uv">{value:.0f}%</span></div><div class="track"><i style="width:{value:.0f}%"></i></div></div>')
     return "".join(out)
