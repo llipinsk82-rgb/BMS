@@ -1,7 +1,10 @@
 import json
 from contextlib import contextmanager
+import os
 from pathlib import Path
 import sqlite3
+import stat
+import tempfile
 
 from .models import CheckSpec, Observation, State, utc_now, validate_id
 
@@ -93,6 +96,49 @@ class Store:
         finally:
             db.close()
 
+    def backup(self, target: Path) -> Path:
+        """Create and verify a private SQLite backup without pausing readers."""
+        if not isinstance(target, Path) or target.is_symlink():
+            raise ValueError("invalid backup target")
+        target = target.resolve(strict=False)
+        if target == self.path.resolve(strict=False):
+            raise ValueError("invalid backup target")
+        if not target.parent.is_dir() or target.exists() or target.is_symlink():
+            raise ValueError("backup target must be a new file in an existing directory")
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=".bms-backup-", suffix=".sqlite3", dir=target.parent
+        )
+        temporary = Path(temporary_name)
+        try:
+            os.fchmod(descriptor, 0o600)
+            os.close(descriptor)
+            descriptor = -1
+            # sqlite3.Connection as a context manager only commits/rolls back;
+            # close the destination explicitly before fsync and os.replace.
+            destination = sqlite3.connect(temporary)
+            try:
+                with self.connection() as source:
+                    source.backup(destination)
+                if destination.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise sqlite3.DatabaseError("backup integrity check failed")
+                version = destination.execute("PRAGMA user_version").fetchone()[0]
+                if version != SCHEMA_VERSION:
+                    raise sqlite3.DatabaseError("backup schema version mismatch")
+            finally:
+                destination.close()
+            with temporary.open("rb") as stream:
+                os.fsync(stream.fileno())
+            os.replace(temporary, target)
+            directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+            return target
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+            temporary.unlink(missing_ok=True)
     def register(self, spec: CheckSpec) -> None:
         with self.connection() as db:
             prior = db.execute("SELECT object_id FROM checks WHERE check_id=?", (spec.check_id,)).fetchone()
@@ -304,3 +350,25 @@ class Store:
             rows=db.execute("""SELECT a.payload,a.observed_at,s.available FROM agent_snapshot a
                 JOIN source_state s USING(source_id) WHERE a.source_id=? ORDER BY a.host_id""",(source_id,)).fetchall()
         return [dict(json.loads(r[0]),observed_at=r[1],source_available=bool(r[2])) for r in rows]
+
+
+def verify_database(path: Path) -> dict[str, int]:
+    """Verify an existing private BMS database without migrating or changing it."""
+    if not isinstance(path, Path) or path.is_symlink():
+        raise ValueError("invalid database path")
+    path = path.resolve(strict=True)
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+        raise ValueError("database must be a private regular file")
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as database:
+        if database.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise sqlite3.DatabaseError("database integrity check failed")
+        version = database.execute("PRAGMA user_version").fetchone()[0]
+        if version != SCHEMA_VERSION:
+            raise sqlite3.DatabaseError("database schema version mismatch")
+        return {
+            "schema_version": version,
+            "checks": database.execute("SELECT count(*) FROM checks").fetchone()[0],
+            "samples": database.execute("SELECT count(*) FROM samples").fetchone()[0],
+            "incidents": database.execute("SELECT count(*) FROM incidents").fetchone()[0],
+        }

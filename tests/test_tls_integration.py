@@ -3,12 +3,16 @@ import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import shutil
+import socket
 import ssl
 import subprocess
 import threading
+import time
 import pytest
 from bms.config import ProxmoxSettings, Settings
+from bms.models import State
 from bms.runtime import build_scheduler
+from bms.services import ServiceSettings, probe_service
 from bms.storage import Store
 
 
@@ -88,3 +92,34 @@ def test_tls_server_name_validation(tmp_path):
     assert ProxmoxSettings(*base,tls_server_name='node-1.example.invalid').tls_server_name=='node-1.example.invalid'
     for bad in ('', 'a b', 'host:8006', 'a/b', 'x'*254, 'bad..name', 5):
         with pytest.raises(ValueError): ProxmoxSettings(*base,tls_server_name=bad)
+
+
+@pytest.mark.skipif(shutil.which('openssl') is None, reason='OpenSSL required for local TLS fixture')
+def test_tls_check_ignores_close_error_after_banner(tmp_path):
+    """IMAPS/SMTPS servers send a greeting right after the handshake. Closing the client side
+    then fails with APPLICATION_DATA_AFTER_CLOSE_NOTIFY; that must not hide the verified result."""
+    cert=tmp_path/'cert.pem';key=tmp_path/'key.pem'
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','90',
+        '-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1',
+        '-keyout',str(key),'-out',str(cert)],check=True,capture_output=True,timeout=10)
+    context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
+    listener=socket.create_server(('127.0.0.1',0));port=listener.getsockname()[1]
+    def serve():
+        raw,_=listener.accept()
+        with context.wrap_socket(raw,server_side=True) as conn:
+            time.sleep(0.1)  # the greeting reaches the client after its close_notify
+            try:
+                conn.sendall(b'* OK fixture ready\r\n')
+                time.sleep(0.5)
+            except OSError:
+                pass
+    thread=threading.Thread(target=serve,daemon=True);thread.start()
+    async def run():
+        return await probe_service(ServiceSettings('fixture-tls','fixture','tls','127.0.0.1',
+            port=port,ca_file=cert,timeout=5))
+    try:
+        result=asyncio.run(run())
+    finally:
+        thread.join(timeout=3);listener.close()
+    assert (result.state,result.reason)==(State.OK,'tls_verified')
+    assert 80<result.metrics['days_until_expiry']<=90
