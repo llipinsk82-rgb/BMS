@@ -27,6 +27,9 @@ retention_interval = 3600.0
 # backup_timeout = 30
 # backup_stale_after = 900
 # backup_grace_seconds = 3600
+# Expected state per guest VMID (overrides the panel policy; unlisted guests stay "pending" = UNKNOWN).
+# expected_running = [900, 901]
+# expected_offline = [902]
 
 # [[services]]
 # check_id = "example-http"
@@ -60,3 +63,5 @@ retention_interval = 3600.0
 # [panel]
 # username = "operator"
 # password_file = "credentials/panel-password"
+# Public origin when the panel sits behind a reverse proxy (needed for the policy form).
+# public_origin = "https://panel.example.invalid"

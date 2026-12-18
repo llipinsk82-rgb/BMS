@@ -89,14 +89,15 @@ def test_dashboard_names_problem_objects_with_freshness(tmp_path):
     problems=text[text.index("Wymagają uwagi"):text.index("Aktywne incydenty")]
     assert "svc-c-down" in problems and "svc-b-never" in problems and "svc-a-ok" not in problems
     assert problems.index("svc-c-down")<problems.index("svc-b-never")
-    assert "Nie wykonano jeszcze kontroli." in problems
-    assert "Najstarszy odczyt" in text
-    assert text.index("Wymagają uwagi")<text.index('class="summary"')
+    assert "Jeszcze nie sprawdzono" in problems and "brak odczytu" in problems
+    assert "najstarszy odczyt" in text
+    # status line, then the five tiles, then the problem rows
+    assert text.index('class="status"')<text.index('class="tiles summary"')<text.index("Wymagają uwagi")
 
-
-def test_tables_label_every_cell_for_stacked_mobile_layout(tmp_path):
+def test_every_list_row_expands_to_labelled_details(tmp_path):
     scheduler=services_fixture(tmp_path)
     client=TestClient(create_app(scheduler),base_url="https://fixture.invalid")  # no lifespan: no live probes
     text=client.get("/services",auth=("operator","synthetic-long-password")).text
-    assert '<td data-label="Odczyt">' in text and '<td>' not in text
+    assert text.count('<details class="row"')==3 and "<table" not in text
+    assert text.count("<dt>Odczyt</dt>")==3
     assert "Połączenie TCP nawiązane." in text and "Kod kontroli: tcp_connected" not in text

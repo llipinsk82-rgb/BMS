@@ -38,6 +38,10 @@ class ProxmoxSettings:
     # Certificate name to verify when the origin host (e.g. a LAN address) is not in the
     # certificate. Verification stays on; only the expected name changes.
     tls_server_name: str | None = None
+    # Declarative expected state per guest VMID (qemu or lxc). Overrides the policy saved in the
+    # panel; VMIDs listed nowhere keep the panel policy (default: pending -> UNKNOWN).
+    expected_running: tuple[int, ...] = ()
+    expected_offline: tuple[int, ...] = ()
 
     def __post_init__(self):
         validate_id(self.source_id)
@@ -63,6 +67,20 @@ class ProxmoxSettings:
                   self.backup_timeout, self.backup_stale_after)
         if self.backup_timeout > 120 or type(self.backup_grace_seconds) not in (int, float) or not 0 <= self.backup_grace_seconds <= 604800:
             raise ValueError("invalid backup timeout or grace period")
+        for ids in (self.expected_running, self.expected_offline):
+            if (not isinstance(ids, tuple) or len(ids) > 10000 or len(set(ids)) != len(ids)
+                    or any(type(v) is not int or not 1 <= v <= 999999999 for v in ids)):
+                raise ValueError("invalid machine policy list")
+        if set(self.expected_running) & set(self.expected_offline):
+            raise ValueError("machine listed as both running and offline")
+
+    def configured_policy(self, kind: str, object_id: str) -> str | None:
+        """Expected state from configuration for a guest, or None when the panel policy applies."""
+        vmid = object_id.rsplit("/", 1)[-1]
+        if kind not in ("qemu", "lxc") or not vmid.isdecimal():
+            return None
+        vmid = int(vmid)
+        return "running" if vmid in self.expected_running else "stopped" if vmid in self.expected_offline else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +138,11 @@ def load_settings(path: Path) -> Settings:
                 if not isinstance(source[key], str) or not source[key].strip():
                     raise ValueError("invalid source file path")
                 source[key] = path.parent / Path(source[key])
+        for key in ("expected_running", "expected_offline"):
+            if key in source:
+                if not isinstance(source[key], list):
+                    raise ValueError("invalid machine policy list")
+                source[key] = tuple(source[key])
         data["proxmox"] = ProxmoxSettings(**source)
     if "services" in data:
         rows = data["services"]
@@ -158,7 +181,8 @@ def load_settings(path: Path) -> Settings:
             data[section]=kind(**row)
     if "panel" in data:
         row=data["panel"]
-        if not isinstance(row,dict) or set(row)!={"username","password_file"} or not isinstance(row["password_file"],str) or not row["password_file"].strip():
+        if (not isinstance(row,dict) or not {"username","password_file"}<=set(row)<={"username","password_file","public_origin"}
+                or not isinstance(row["password_file"],str) or not row["password_file"].strip()):
             raise ValueError("invalid panel configuration")
         row["password_file"]=path.parent/Path(row["password_file"])
         data["panel"]=PanelSettings(**row)
