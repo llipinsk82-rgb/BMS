@@ -289,6 +289,26 @@ The dashboard lists objects needing attention first, with reason and read time.
 An empty table means "no data", not "healthy". Timestamps are shown in a fixed
 time zone (see Known limitations).
 
+Panel v0.3 layout (server-rendered HTML/CSS and inline SVG, no JavaScript):
+
+- Dashboard: status ring (OK / to watch / critical / no-data arcs, OK count in
+  the middle), live marker (green only while the scheduler writes), headline
+  ("Wszystko działa", "N problemów", "N do obserwacji" or "N bez danych"),
+  problems first, then one card with Maszyny / Kopie zapasowe / Usługi /
+  Automatyzacje and a 24 h strip each, one "Do obserwacji" card with a 24 h
+  sparkline per resource at or above 80 %, the top 4 resource usages, and one
+  row linking to the monitoring gaps (listed in Ustawienia).
+- Resource thresholds (CPU, RAM, disk, storage): WARNING (amber) from 80 %,
+  CRITICAL (red) from 90 %. A threshold never hides a CRITICAL policy result or
+  a missing policy (UNKNOWN).
+- 24 h strips: one bar per hour, colour = worst stored state in that hour.
+  An hour without samples is grey ("brak próbek"), never green. Machine samples
+  are judged with today's expected-state policy. Strips, rings and sparklines
+  carry an `aria-label` in words.
+- Fonts (Inter, JetBrains Mono, SIL OFL 1.1) are served by BMS itself from
+  `/static/fonts/` (public, allow-listed file names). CSP adds only
+  `font-src 'self'`.
+
 The only write action in the panel is the per-machine expected-state policy in
 Maszyny, protected by CSRF token and same-origin check. It changes BMS's own
 interpretation, not the machine.
@@ -296,7 +316,9 @@ interpretation, not the machine.
 ## 9. Data, retention and backup
 
 - All state lives in the SQLite file in `database`.
-- Samples are pruned by age and per-check limit. Incidents, events and outbox
+- Samples are pruned by age and per-check limit. Per-object history for the
+  panel (`object_samples`, schema 7: machine state and CPU/RAM/disk percent,
+  judged backup and automation states) is kept for at most 2 days. Incidents, events and outbox
   rows are not pruned yet (they grow slowly with incident count).
 - Back up the database with SQLite's online backup API while BMS runs, e.g.
   `sqlite3 /var/lib/bms/bms.sqlite3 ".backup '/var/backups/bms/bms-<UTC>.sqlite3'"`
@@ -322,7 +344,9 @@ Rollback:
 1. Stop BMS and back up the database.
 2. Point `/opt/bms/current` back to the previous release.
 3. If the new release raised the schema version (`PRAGMA user_version`), restore
-   the pre-upgrade verified backup.
+   the pre-upgrade verified backup. Schema 7 (v0.3) only adds `object_samples`;
+   to return to a schema-6 release without losing newer data, stop BMS and run
+   `DROP TABLE object_samples; PRAGMA user_version=6;` on the database instead.
 4. Start BMS and run the smoke checks.
 
 Abort criteria: `/healthz` not 200 after 2 minutes, repeated restarts in the

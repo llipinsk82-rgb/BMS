@@ -10,7 +10,9 @@ from .models import CheckSpec, Observation, State, utc_now, validate_id
 
 from .incidents import SCHEMA as INCIDENT_SCHEMA, apply_observation
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
+# Per-object history for the panel's 24 h strips and sparklines (machines, backups, automation).
+OBJECT_HISTORY_SECONDS = 2 * 86400
 
 
 class Store:
@@ -82,6 +84,19 @@ class Store:
                 CREATE TABLE agent_snapshot (source_id TEXT NOT NULL, host_id TEXT NOT NULL,
                     observed_at REAL NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(source_id,host_id));
                 PRAGMA user_version=6;
+                COMMIT;
+                """)
+                version = 6
+            if version == 6:
+                # Additive only. Rollback to a v6 release: DROP TABLE object_samples; PRAGMA user_version=6.
+                db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE object_samples (id INTEGER PRIMARY KEY, section TEXT NOT NULL,
+                    object_id TEXT NOT NULL, observed_at REAL NOT NULL, state TEXT, actual_state TEXT,
+                    cpu REAL, ram REAL, disk REAL);
+                CREATE INDEX object_samples_section_time ON object_samples(section, observed_at);
+                CREATE INDEX object_samples_object_time ON object_samples(object_id, observed_at);
+                PRAGMA user_version=7;
                 COMMIT;
                 """)
 
@@ -191,6 +206,8 @@ class Store:
         with self.connection() as db:
             before = db.total_changes
             db.execute("DELETE FROM samples WHERE observed_at < ?", (cutoff,))
+            db.execute("DELETE FROM object_samples WHERE observed_at < ?",
+                       (max(cutoff, utc_now() - OBJECT_HISTORY_SECONDS),))
             db.execute("""DELETE FROM samples WHERE id IN (
                 SELECT id FROM (SELECT id, row_number() OVER(PARTITION BY check_id ORDER BY observed_at DESC,id DESC) AS n FROM samples)
                 WHERE n > ?)""", (limit_per_check,))
@@ -235,6 +252,11 @@ class Store:
                 [(x.object_id,source_id,x.kind,x.name,observed_at) for x in objects])
             db.executemany("UPDATE inventory SET actual_state=?,metrics=? WHERE object_id=?",
                            [(*normalized.get(x.object_id, (None, "{}")), x.object_id) for x in objects])
+            from .inventory import usage
+            db.executemany("""INSERT INTO object_samples(section,object_id,observed_at,actual_state,cpu,ram,disk)
+                VALUES ('machines',?,?,?,?,?,?)""",
+                [(x.object_id, observed_at, observations.get(x.object_id, (None, {}))[0],
+                  *usage(observations.get(x.object_id, (None, {}))[1])) for x in objects])
             db.execute("""INSERT INTO source_state VALUES (?,?,?,1)
                 ON CONFLICT(source_id) DO UPDATE SET last_attempt=excluded.last_attempt,
                 last_success=excluded.last_success,available=1""", (source_id,observed_at,observed_at))
@@ -291,6 +313,12 @@ class Store:
                 return False
             db.execute("DELETE FROM backup_snapshot WHERE source_id=?", (source_id,))
             db.executemany("INSERT INTO backup_snapshot VALUES (?,?,?,?,?)", data)
+            # Judged states for the 24 h strips; informational rows never count.
+            history = [("backups", f"{source_id}/{r['plan_id']}/{r['vmid']}", observed_at, str(r["state"]))
+                       for r in rows if not r.get("automation_only")]
+            history += [("automation", f"{source_id}/{r['plan_id']}/{r['vmid']}", observed_at, str(r["automation_state"]))
+                        for r in rows if r.get("automation_state") is not None and not r.get("informational")]
+            db.executemany("INSERT INTO object_samples(section,object_id,observed_at,state) VALUES (?,?,?,?)", history)
             db.execute("""INSERT INTO source_state VALUES (?,?,?,1)
                 ON CONFLICT(source_id) DO UPDATE SET last_attempt=excluded.last_attempt,
                 last_success=excluded.last_success,available=1""", (source_id,observed_at,observed_at))
@@ -350,6 +378,28 @@ class Store:
             rows=db.execute("""SELECT a.payload,a.observed_at,s.available FROM agent_snapshot a
                 JOIN source_state s USING(source_id) WHERE a.source_id=? ORDER BY a.host_id""",(source_id,)).fetchall()
         return [dict(json.loads(r[0]),observed_at=r[1],source_available=bool(r[2])) for r in rows]
+
+
+    def object_history(self, section: str, since: float, object_id: str | None = None) -> list[dict]:
+        """Stored per-object samples since a time, oldest first. Absence of rows means no data."""
+        query = "SELECT object_id,observed_at,state,actual_state,cpu,ram,disk FROM object_samples WHERE section=? AND observed_at>=?"
+        args = [section, since]
+        if object_id is not None:
+            query += " AND object_id=?"
+            args.append(object_id)
+        with self.connection() as db:
+            return [dict(r) for r in db.execute(query + " ORDER BY observed_at,id", args)]
+
+    def check_history(self, check_ids, since: float) -> list[dict]:
+        """Service check samples since a time, oldest first."""
+        ids = list(check_ids)
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        with self.connection() as db:
+            return [dict(r) for r in db.execute(
+                f"SELECT check_id,state,observed_at FROM samples WHERE observed_at>=? AND check_id IN ({marks}) ORDER BY observed_at,id",
+                [since, *ids])]
 
 
 def verify_database(path: Path) -> dict[str, int]:
