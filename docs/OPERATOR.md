@@ -138,6 +138,13 @@ needs write privileges; do not grant them. Keys: `source_id`, `origin`
 If the token file is missing or unreadable, discovery and backups are UNKNOWN
 with reason `source_credentials_unavailable`.
 
+Machine policy: `expected_running` and `expected_offline` are lists of guest
+VMIDs (QEMU or LXC). A listed guest gets that expected state from the file
+(`expected_offline` means "stopped": stopped is EXPECTED_OFFLINE, running is
+CRITICAL); the panel shows the policy as "konfiguracja" and refuses to change it
+(HTTP 409). Unlisted guests keep the policy saved in the panel; the default
+`pending` is UNKNOWN, never OK. A VMID in both lists is a configuration error.
+
 ### 4.5 Sentinel Hub source (`[sentinel]`, optional)
 
 Keys: `source_id`, `origin` (HTTPS), `token_file`, optional `ca_file`,
@@ -161,7 +168,10 @@ service checks or Proxmox data.
 ### 4.7 Panel (`[panel]`, optional)
 
 `username` and `password_file` (password at least 16 characters, one line).
-Without this section only `/healthz` is served.
+Optional `public_origin` (bare `https://host[:port]`, no path): the public
+address of the panel behind a reverse proxy. The policy form accepts a browser
+`Origin` equal to it as well as the request's own origin; the CSRF token is
+still required. Without this section only `/healthz` is served.
 
 ## 5. Credentials
 
