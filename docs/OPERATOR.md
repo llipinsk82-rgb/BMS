@@ -145,6 +145,20 @@ CRITICAL); the panel shows the policy as "konfiguracja" and refuses to change it
 (HTTP 409). Unlisted guests keep the policy saved in the panel; the default
 `pending` is UNKNOWN, never OK. A VMID in both lists is a configuration error.
 
+Archive listing: Proxmox lists backup volumes only to tokens with VM.Backup and
+Datastore.AllocateSpace (write-level). BMS keeps a read-only token, so without
+those privileges each plan is judged from its vzdump task history (completed in
+window = OK, failed = CRITICAL, missed = CRITICAL, still pending = UNKNOWN), the
+archive is NOT_VERIFIED, and the dashboard shows one monitoring gap for it.
+
+External daily vzdump (`[[proxmox.external_vzdump]]`): `job_id`, `window_start`,
+`window_end` (UTC `HH:MM`, start before end), optional `node` and `storage`. A run
+counts only if it starts inside the window and its task log shows a vzdump command
+without `--node` (i.e. not started by the Proxmox scheduler) and, if set, with that
+storage. Evaluated like a plan: completed, failed, overdue, missed. Earlier runs of
+Proxmox plans are recognised by their scheduled minute and are not "unplanned";
+whatever remains is listed as a monitoring gap and does not change the overall state.
+
 ### 4.5 Sentinel Hub source (`[sentinel]`, optional)
 
 Keys: `source_id`, `origin` (HTTPS), `token_file`, optional `ca_file`,
@@ -164,6 +178,14 @@ service checks or Proxmox data.
   configured check has a fresh sample, so a hung scheduler stops the heartbeat
   and the external service alerts. Configure the external check's grace period
   to at least two intervals.
+
+### 4.6a Known gaps (`[[known_gaps]]`, optional)
+
+`name`, `reason`, `close` (what would close it). Shown on the dashboard under
+"Luki monitoringu" together with unconfigured sources. The overall state is the
+worst state of what is monitored; gaps are counted next to it
+("Sprawny · 3 luki monitoringu"). A real UNKNOWN (stale or failed observation)
+still makes the overall state UNKNOWN.
 
 ### 4.7 Panel (`[panel]`, optional)
 

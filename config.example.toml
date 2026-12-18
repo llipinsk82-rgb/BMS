@@ -30,6 +30,13 @@ retention_interval = 3600.0
 # Expected state per guest VMID (overrides the panel policy; unlisted guests stay "pending" = UNKNOWN).
 # expected_running = [900, 901]
 # expected_offline = [902]
+# A daily vzdump started outside Proxmox plans (e.g. host cron), judged in a UTC window. A run counts
+# only if it starts in the window AND its vzdump command was not started by the Proxmox scheduler.
+# [[proxmox.external_vzdump]]
+# job_id = "nightly-example"
+# window_start = "04:30"
+# window_end = "07:00"
+# storage = "local"
 
 # [[services]]
 # check_id = "example-http"
@@ -65,3 +72,9 @@ retention_interval = 3600.0
 # password_file = "credentials/panel-password"
 # Public origin when the panel sits behind a reverse proxy (needed for the policy form).
 # public_origin = "https://panel.example.invalid"
+
+# Things BMS knowingly does not monitor: shown under "Luki monitoringu", never as an object state.
+# [[known_gaps]]
+# name = "Example service health"
+# reason = "Endpoint does not accept the BMS address."
+# close = "Allow the BMS address or provide a read-only health source."

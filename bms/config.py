@@ -9,6 +9,7 @@ from .incidents import IncidentPolicy
 from .adapters.sentinel import SentinelSettings
 from .delivery import TelegramSettings, WatchdogSettings
 from .panel import PanelSettings
+from .automation import ExternalVzdump
 
 
 def valid_dns_name(value) -> bool:
@@ -42,6 +43,8 @@ class ProxmoxSettings:
     # panel; VMIDs listed nowhere keep the panel policy (default: pending -> UNKNOWN).
     expected_running: tuple[int, ...] = ()
     expected_offline: tuple[int, ...] = ()
+    # Daily vzdump runs started outside Proxmox plans, declared with their UTC window.
+    external_vzdump: tuple[ExternalVzdump, ...] = ()
 
     def __post_init__(self):
         validate_id(self.source_id)
@@ -73,6 +76,12 @@ class ProxmoxSettings:
                 raise ValueError("invalid machine policy list")
         if set(self.expected_running) & set(self.expected_offline):
             raise ValueError("machine listed as both running and offline")
+        if (not isinstance(self.external_vzdump, tuple) or len(self.external_vzdump) > 16
+                or any(not isinstance(j, ExternalVzdump) for j in self.external_vzdump)
+                or len({j.job_id for j in self.external_vzdump}) != len(self.external_vzdump)):
+            raise ValueError("invalid external vzdump jobs")
+        if self.external_vzdump and not self.backup_enabled:
+            raise ValueError("external vzdump jobs need backup_enabled")
 
     def configured_policy(self, kind: str, object_id: str) -> str | None:
         """Expected state from configuration for a guest, or None when the panel policy applies."""
@@ -81,6 +90,22 @@ class ProxmoxSettings:
             return None
         vmid = int(vmid)
         return "running" if vmid in self.expected_running else "stopped" if vmid in self.expected_offline else None
+
+
+def _text(value, limit):
+    return isinstance(value, str) and 0 < len(value.strip()) and len(value) <= limit and not any(ord(c) < 32 for c in value)
+
+
+@dataclass(frozen=True, slots=True)
+class KnownGap:
+    """Something BMS knowingly does not monitor: shown as a gap, never as an object state."""
+    name: str
+    reason: str
+    close: str
+
+    def __post_init__(self):
+        if not (_text(self.name, 120) and _text(self.reason, 300) and _text(self.close, 300)):
+            raise ValueError("invalid known gap")
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +124,7 @@ class Settings:
     telegram: TelegramSettings | None = None
     watchdog: WatchdogSettings | None = None
     panel: PanelSettings | None = None
+    known_gaps: tuple[KnownGap, ...] = ()
 
     def __post_init__(self):
         if type(self.concurrency) is not int or not 1 <= self.concurrency <= 16:
@@ -115,6 +141,8 @@ class Settings:
                 raise ValueError(f"invalid {name}")
         if not isinstance(self.database, Path):
             raise ValueError("database must be a Path")
+        if not isinstance(self.known_gaps, tuple) or len(self.known_gaps) > 64 or any(not isinstance(g, KnownGap) for g in self.known_gaps):
+            raise ValueError("invalid known gaps")
 
 
 def load_settings(path: Path) -> Settings:
@@ -143,6 +171,11 @@ def load_settings(path: Path) -> Settings:
                 if not isinstance(source[key], list):
                     raise ValueError("invalid machine policy list")
                 source[key] = tuple(source[key])
+        if "external_vzdump" in source:
+            jobs = source["external_vzdump"]
+            if not isinstance(jobs, list) or any(not isinstance(j, dict) or set(j) - set(ExternalVzdump.__dataclass_fields__) for j in jobs):
+                raise ValueError("invalid external vzdump jobs")
+            source["external_vzdump"] = tuple(ExternalVzdump(**j) for j in jobs)
         data["proxmox"] = ProxmoxSettings(**source)
     if "services" in data:
         rows = data["services"]
@@ -179,6 +212,11 @@ def load_settings(path: Path) -> Settings:
                     raise ValueError("invalid notification credential path")
                 row[key]=path.parent/Path(row[key])
             data[section]=kind(**row)
+    if "known_gaps" in data:
+        rows=data["known_gaps"]
+        if not isinstance(rows,list) or any(not isinstance(r,dict) or set(r)!={"name","reason","close"} for r in rows):
+            raise ValueError("invalid known gaps")
+        data["known_gaps"]=tuple(KnownGap(**r) for r in rows)
     if "panel" in data:
         row=data["panel"]
         if (not isinstance(row,dict) or not {"username","password_file"}<=set(row)<={"username","password_file","public_origin"}
