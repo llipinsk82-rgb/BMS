@@ -65,6 +65,7 @@ REASONS={"no_observation":"Nie wykonano jeszcze kontroli.","observation_stale":"
          "backup_timestamp_invalid":"Nieprawidłowy czas archiwum.","backup_verification_failed":"Weryfikacja kopii nie powiodła się.",
          "backup_job_failed":"Zadanie kopii zakończone błędem.","backup_present":"Kopia wykonana w terminie.",
          "backup_disabled":"Plan kopii celowo wyłączony.",
+         "backup_job_completed":"Zadanie kopii zakończone w terminie (archiwum niezweryfikowane).",
          "automation_completed":"Wykonano w terminie.","automation_failed":"Ostatnie uruchomienie zakończone błędem.",
          "automation_missed":"Brak uruchomienia w oczekiwanym oknie.","automation_disabled":"Zadanie celowo wyłączone.",
          "automation_running":"Zadanie w trakcie.","automation_overdue":"Zadanie trwa dłużej niż okno tolerancji.",
@@ -81,8 +82,15 @@ SHORT={"backup_catalog_not_permitted":"Brak wglądu w listę archiwów (uprawnie
        "observation_stale":"Odczyt nieaktualny","expected_state":"Stan zgodny","expected_offline":"Planowo wyłączony",
        "http_contract_met":"HTTP zgodny","tcp_connected":"TCP połączone","tls_verified":"TLS zweryfikowany",
        "dns_resolved":"DNS zgodny","backup_present":"Kopia w terminie","automation_completed":"Wykonano w terminie",
-       "automation_disabled":"Celowo wyłączone","backup_disabled":"Plan celowo wyłączony"}
-SEVERITY={"CRITICAL":0,"WARNING":1,"UNKNOWN":2,"STALE":3,"MAINTENANCE":4,"EXPECTED_OFFLINE":5,"OK":6}
+       "automation_disabled":"Celowo wyłączone","backup_disabled":"Plan celowo wyłączony",
+       "backup_job_completed":"Zadanie w terminie","automation_missed":"Brak uruchomienia w oknie"}
+SOURCE_GAPS={"machines":"Dodaj [proxmox] z tokenem tylko do odczytu (PVEAuditor).",
+             "backups":"Włącz backup_enabled w [proxmox] (odczyt planów i historii zadań vzdump).",
+             "services":"Dodaj kontrole [[services]] w konfiguracji.",
+             "sentinel":"Token Hubu tylko do odczytu dla BMS i sekcja [sentinel].",
+             "automation":"Włącz backup_enabled w [proxmox] (historia zadań vzdump)."}
+# List order: problems first, then OK, then intended non-running states last.
+SEVERITY={"CRITICAL":0,"WARNING":1,"UNKNOWN":2,"STALE":3,"OK":4,"MAINTENANCE":5,"EXPECTED_OFFLINE":6}
 # Tile buckets. EXPECTED_OFFLINE and MAINTENANCE are intended states and count as OK;
 # STALE counts with UNKNOWN (data cannot be trusted).
 BUCKETS=(("OK","OK",("OK","EXPECTED_OFFLINE","MAINTENANCE")),("WARNING","Ostrz.",("WARNING",)),
@@ -113,6 +121,8 @@ p{margin:6px 0}.muted{color:var(--muted)}.small{font-size:13px}
 .b.OK{background:var(--ok)}.b.WARNING{background:var(--warn)}.b.CRITICAL{background:var(--crit)}
 .b.UNKNOWN,.b.STALE{background:transparent;color:var(--unk);border:2px dashed var(--unk)}
 .b.EXPECTED_OFFLINE,.b.MAINTENANCE{background:transparent;color:var(--muted);border:2px solid var(--muted)}
+.b.GAP{background:transparent;color:var(--warn);border:2px dotted var(--warn);font-weight:600}
+.info .name{color:var(--muted)}.gap .sub{white-space:normal}
 .state{font-weight:650}.state.OK{color:var(--ok)}.state.WARNING{color:var(--warn)}.state.CRITICAL{color:var(--crit)}
 .state.UNKNOWN,.state.STALE,.state.MAINTENANCE,.state.EXPECTED_OFFLINE{color:var(--unk)}
 .status{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
@@ -382,6 +392,7 @@ class Item:
     metrics: list | None = None
     form: str = ""
     css: str = ""
+    informational: bool = False  # shown in its list, but never part of counts or the overall state
 
 
 def machine_items(machines,csrf):
@@ -424,7 +435,9 @@ def backup_items(backups,guest_names):
         details=[("Stan",state(r["state"])),("Powód",reason(r.get("reason"))),
                  ("Maszyna",e(f'{guest} ({vmid})' if guest else vmid)),
                  ("Zadanie",e(LABELS.get(r.get("job_outcome"),r.get("job_outcome")))),
-                 ("Archiwum",e(LABELS.get(r.get("archive"),r.get("archive")))),
+                 ("Archiwum",e(LABELS.get(r.get("archive"),r.get("archive")))
+                  +(' <span class="muted">(lista archiwów wymaga uprawnień poziomu zapisu; token BMS pozostaje tylko do odczytu)</span>'
+                    if r.get("archive_reason")=="backup_catalog_not_permitted" else "")),
                  ("Integralność",e(LABELS.get(r.get("integrity"),r.get("integrity")))),
                  ("Odtworzenie",e(LABELS.get(r.get("restore"),r.get("restore")))),("Odczyt",e(when(r["observed_at"])))]
         items.append(Item("backups",f'{r["plan_id"]}/{vmid}',f'{r["plan_id"]} / {vmid}',
@@ -458,14 +471,26 @@ def agent_items(agents):
 def automation_items(automation):
     items=[]
     for r in automation:
-        unplanned=bool(r.get("automation_only"))
-        name=f'vzdump poza planami ({r.get("runs_seen")} w historii)' if unplanned else f'vzdump {r["plan_id"]} / {r["vmid"]}'
+        external=bool(r.get("external"))
+        unplanned=bool(r.get("automation_only")) and not external
+        if external:
+            name=f'vzdump {r["plan_id"]} (poza planami Proxmox)'
+        elif unplanned:
+            name=f'vzdump bez harmonogramu ({r.get("runs_seen")} w historii)'
+        else:
+            name=f'vzdump {r["plan_id"]} / {r["vmid"]}'
         details=[("Stan",state(r["display_state"])),("Powód",reason(r["display_reason"])),("Harmonogram",e(r.get("schedule"))),
                  ("Termin",e(when(r.get("due_at")))),("Ostatni przebieg",e(when(r.get("last_run_at")))),
                  ("Wynik",e(r.get("last_run_status"))),("Odczyt",e(when(r["observed_at"])))]
+        if external:
+            details.insert(3,("Przebiegi w oknie",e(r.get("runs_seen"))))
+        informational=unplanned and bool(r.get("informational"))
+        if informational:
+            details.append(("Uwaga",'<span class="muted">Informacyjnie: bez harmonogramu nie da się ocenić terminowości. Pokazane w „Lukach monitoringu”, nie wpływa na stan ogólny.</span>'))
         items.append(Item("automation",f'{r["plan_id"]}/{r["vmid"]}',name,
                           "harmonogram nieznany" if unplanned else f'vzdump · {r.get("schedule") or "—"}',
-                          str(r["display_state"]),r["display_reason"],r["observed_at"],details))
+                          str(r["display_state"]),r["display_reason"],r["observed_at"],details,
+                          css=" info" if informational else "",informational=informational))
     return items
 
 
@@ -502,7 +527,7 @@ def attention(items,now):
     """Problems grouped by section, state and reason: '3 objects waiting for policy' is one row."""
     groups={}
     for item in items:
-        if item.state in QUIET:continue
+        if item.state in QUIET or item.informational:continue
         groups.setdefault((item.section,item.state,item.reason),[]).append(item)
     ordered=sorted(groups.items(),key=lambda g:(severity(g[0][1]),-len(g[1]),SOURCES.index(g[0][0]) if g[0][0] in SOURCES else 9))
     out=[]
@@ -527,9 +552,9 @@ def attention(items,now):
 def tile(section,items,configured,now):
     label=dict(SECTIONS)[section]
     if not configured:
-        return (f'<a class="tile" href="/{section}"><span class="h">{badge("UNKNOWN")}<span>{e(label)}</span></span>'
-                f'<span class="counts">Źródło nieskonfigurowane</span><span class="when">brak odczytu</span></a>')
-    values=[i.state for i in items]
+        return (f'<a class="tile" href="/{section}"><span class="h">{gap_badge()}<span>{e(label)}</span></span>'
+                f'<span class="counts">Luka: źródło nieskonfigurowane</span><span class="when">nie wpływa na stan ogólny</span></a>')
+    values=[i.state for i in items if not i.informational]
     counts=''.join(f'<span class="{key}">{short} <b>{sum(v in members for v in values)}</b></span>' for key,short,members in BUCKETS)
     seen=oldest(i.observed_at for i in items)
     return (f'<a class="tile" href="/{section}"><span class="h">{badge(summary_state(values))}<span>{e(label)}</span></span>'
@@ -542,9 +567,8 @@ def explain(by_section,configured):
     for section in SOURCES:
         label=dict(SECTIONS)[section]
         if not configured[section]:
-            parts.append(f"{label}: źródło nieskonfigurowane")
-            continue
-        items=by_section[section]
+            continue  # a monitoring gap, listed separately
+        items=[i for i in by_section[section] if not i.informational]
         if not items:
             parts.append(f"{label}: brak obiektów")
             continue
@@ -555,6 +579,41 @@ def explain(by_section,configured):
         if bad:
             parts.append(f"{label}: "+", ".join(f"{n} {LABELS[k].lower()}" for k,n in sorted(bad.items(),key=lambda kv:severity(kv[0]))))
     return "; ".join(parts)
+
+
+def gap_badge():
+    return '<span class="b GAP" role="img" aria-label="Luka monitoringu" title="Luka monitoringu">⊘</span>'
+
+
+def monitoring_gaps(settings,configured,backups,automation):
+    """What BMS knowingly does not see: (name, reason, what would close it). Never an object state."""
+    gaps=[]
+    for key in SOURCES:
+        if not configured[key]:
+            gaps.append((f"{dict(SECTIONS)[key]}: źródło nieskonfigurowane","BMS nie ma odczytu z tego źródła.",SOURCE_GAPS[key]))
+    hidden=[r for r in backups if r.get("archive_reason")=="backup_catalog_not_permitted"]
+    if hidden:
+        gaps.append((f"Archiwa kopii: obecność niezweryfikowana ({len(hidden)} {plural(len(hidden),'plan','plany','planów')})",
+                     "Lista archiwów w Proxmox wymaga uprawnień poziomu zapisu (VM.Backup, Datastore.AllocateSpace). "
+                     "Token BMS jest i pozostaje tylko do odczytu; plany są oceniane z historii zadań vzdump.",
+                     "Niezależna weryfikacja archiwów (np. okresowy test odtworzenia) — bez nadawania uprawnień zapisu."))
+    for r in automation:
+        if r.get("informational"):
+            gaps.append((f'Uruchomienia vzdump bez harmonogramu ({r.get("runs_seen")} w historii)',
+                         "Zadania vzdump spoza planów Proxmox i spoza zadeklarowanych zadań; terminowości nie da się ocenić.",
+                         "Zadeklaruj zadanie w [[proxmox.external_vzdump]] albo przestań uruchamiać je ręcznie."))
+    gaps+=[(g.name,g.reason,g.close) for g in settings.known_gaps]
+    return gaps
+
+
+def gap_list(gaps):
+    if not gaps:
+        return '<div class="list"><p class="empty">Brak znanych luk monitoringu.</p></div>'
+    return '<div class="list">'+''.join(
+        f'<details class="row gap"><summary>{gap_badge()}<span><span class="name">{e(name)}</span>'
+        f'<span class="sub">{e(why)}</span></span><span class="metrics"></span><span class="age"></span></summary>'
+        f'<div class="more"><dl><dt>Powód</dt><dd>{e(why)}</dd><dt>Co zamknie lukę</dt><dd>{e(close)}</dd></dl></div></details>'
+        for name,why,close in gaps)+'</div>'
 
 
 def missing_backup_plans(machines,backups):
@@ -590,20 +649,24 @@ def page(scheduler,section,csrf,channels):
     active=[r for r in events if r["closed_at"] is None]
     counts={}
     for key,items in by_section.items():
-        bad=[i.state for i in items if i.state not in QUIET]
+        bad=[i.state for i in items if i.state not in QUIET and not i.informational]
         counts[key]=(len(bad),norm(summary_state(bad)) if bad else "OK")
     counts["events"]=(len(active),norm(summary_state([r["state"] for r in active])) if active else "OK")
     title=dict(SECTIONS)[section]
     if section=="dashboard":
-        overall=summary_state([summary_state([i.state for i in by_section[k]]) if configured[k] else State.UNKNOWN for k in SOURCES]
-                              +[r["state"] for r in active if not r["suppressed_by"]])
+        # Overall = worst state of what IS monitored; gaps are listed, not folded into the state.
+        monitored=[summary_state([i.state for i in by_section[k] if not i.informational]) for k in SOURCES if configured[k]]
+        overall=summary_state(monitored+[r["state"] for r in active if not r["suppressed_by"]]) if monitored else State.UNKNOWN
         bms=State.OK if scheduler.healthy() else State.UNKNOWN
+        gaps=monitoring_gaps(settings,configured,backups,get_automation(scheduler,now))
         why=explain(by_section,configured) if overall!=State.OK else ""
-        content=(f'<div class="status">{badge(overall)}<span>Stan ogólny: {state(overall)}</span>'
+        gap_text=f' · {len(gaps)} {plural(len(gaps),"luka","luki","luk")} monitoringu' if gaps else ""
+        content=(f'<div class="status">{badge(overall)}<span>Stan ogólny: {state(overall)}{e(gap_text)}</span>'
                  f'<span>{badge(bms)} BMS: {state(bms)}</span><span class="muted small">widok {e(when(now))}</span>'
                  +(f'<span class="why">{e(why)}</span>' if why else "")+'</div>')
         content+='<div class="tiles summary">'+''.join(tile(k,by_section[k],configured[k],now) for k in SOURCES)+'</div>'
         content+='<h2>Wymagają uwagi</h2>'+attention([i for k in SOURCES for i in by_section[k]],now)
+        content+='<h2>Luki monitoringu</h2>'+gap_list(gaps)
         content+='<h2>Aktywne incydenty</h2>'+row_list(event_items(active),now,"Brak aktywnych incydentów.")
         content+='<p class="muted small">Kontrole z perspektywy BMS, nie internetu. Brak danych nigdy nie jest liczony jako sprawność.</p>'
     elif section=="machines":

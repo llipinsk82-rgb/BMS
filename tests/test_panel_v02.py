@@ -64,16 +64,55 @@ def test_dashboard_groups_same_reason_into_one_row_and_counts_tiles(tmp_path):
     machines=tiles[tiles.index("Maszyny"):tiles.index("Kopie zapasowe")]
     assert re.search(r'OK <b>3</b>.*Kryt\. <b>0</b>.*Brak <b>2</b>',machines)
     # unconfigured sources are named, and the overall state explains itself
-    assert "Źródło nieskonfigurowane" in tiles and "Sentinel: źródło nieskonfigurowane" in text
+    assert "Luka: źródło nieskonfigurowane" in tiles and "Sentinel: źródło nieskonfigurowane" in text
     assert re.search(r'Stan ogólny: <span class="state UNKNOWN">Brak danych',text)
 
 
-def test_overall_ok_only_when_every_source_has_real_data(tmp_path):
+def test_overall_is_worst_monitored_state_and_gaps_are_counted_apart(tmp_path):
     scheduler,_=build(tmp_path,running=(701,702,704,705),offline=(703,))
     text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/",auth=AUTH).text
-    # machines all fine, but backups/services/sentinel are not configured -> still UNKNOWN
-    assert 'Stan ogólny: <span class="state UNKNOWN">' in text
-    assert "Maszyny:" not in text[text.index('class="why"'):text.index("</div>",text.index('class="why"'))]
+    # every monitored object is fine; four unconfigured sources are gaps, not an UNKNOWN overall state
+    assert 'Stan ogólny: <span class="state OK">Sprawny</span> · 4 luki monitoringu' in text
+    gaps=text[text.index("Luki monitoringu</h2>"):text.index("Aktywne incydenty")]
+    assert gaps.count('<details class="row gap">')==4 and "Co zamknie lukę" in gaps
+    assert "Token Hubu tylko do odczytu" in gaps and 'class="why"' not in text
+
+
+def test_no_monitored_source_at_all_is_unknown(tmp_path):
+    p=tmp_path/"password"
+    p.write_text("synthetic-long-password")
+    p.chmod(0o600)
+    settings=Settings(tmp_path/"db.sqlite",panel=PanelSettings("operator",p))
+    text=TestClient(create_app(build_scheduler(settings,Store(settings.database))),base_url="https://fixture.invalid").get("/",auth=AUTH).text
+    assert 'Stan ogólny: <span class="state UNKNOWN">Brak danych</span> · 5 luk monitoringu' in text
+
+
+def test_real_unknown_still_counts_in_overall(tmp_path):
+    from bms.services import ServiceSettings
+    scheduler,store=build(tmp_path,running=(701,702,704,705),offline=(703,),
+                          services=(ServiceSettings("svc-never","obj","tcp","fixture.invalid",port=1),))
+    store.register(scheduler.settings.services[0].spec())
+    text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/",auth=AUTH).text
+    assert 'Stan ogólny: <span class="state UNKNOWN">Brak danych</span> · 3 luki monitoringu' in text
+    assert "Usługi: 1 brak danych" in text
+
+
+def test_known_gaps_from_configuration_are_listed(tmp_path):
+    from bms.config import KnownGap
+    p=tmp_path/"password"
+    p.write_text("synthetic-long-password")
+    p.chmod(0o600)
+    settings=Settings(tmp_path/"db.sqlite",panel=PanelSettings("operator",p),
+                      known_gaps=(KnownGap("Fixture health","Firewall drops BMS.","Allow the BMS address."),))
+    text=TestClient(create_app(build_scheduler(settings,Store(settings.database))),base_url="https://fixture.invalid").get("/",auth=AUTH).text
+    assert "Fixture health" in text and "Allow the BMS address." in text and "6 luk monitoringu" in text
+
+
+def test_lists_put_problems_first_ok_next_and_intended_offline_last(tmp_path):
+    scheduler,_=build(tmp_path,running=(701,702),offline=(703,))
+    text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/machines",auth=AUTH).text
+    order=[text.index(f'>{name}</span>') for name in ("delta","alpha","gamma")]  # UNKNOWN, OK, EXPECTED_OFFLINE
+    assert order==sorted(order)
 
 
 def test_machine_rows_show_bars_and_never_draw_missing_metrics_as_zero(tmp_path):

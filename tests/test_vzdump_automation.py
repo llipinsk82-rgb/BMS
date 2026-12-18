@@ -66,7 +66,7 @@ def test_plan_states(kwargs, expected):
 FULL = {'/': {'Datastore.Audit': 1, 'Datastore.AllocateSpace': 1, 'VM.Audit': 1, 'VM.Backup': 1}}
 
 
-def poll(tmp_path, tasks, logs, *, now, jobs=None, catalog=None, permissions=FULL):
+def poll(tmp_path, tasks, logs, *, now, jobs=None, catalog=None, permissions=FULL, external=()):
     requests = []
     def handler(request):
         path = request.url.path
@@ -94,7 +94,7 @@ def poll(tmp_path, tasks, logs, *, now, jobs=None, catalog=None, permissions=FUL
         try:
             async with ProxmoxClient('https://fixture.invalid', 'fixture@pve!monitor', 'dummy',
                                      transport=httpx.MockTransport(handler)) as client:
-                return await BackupPoll(store, 'fixture/backups', client, 'UTC', 3600)()
+                return await BackupPoll(store, 'fixture/backups', client, 'UTC', 3600, external)()
         finally:
             module.utc_now = original
     return asyncio.run(go()), store, requests
@@ -174,7 +174,7 @@ def test_panel_separates_automation_rows_and_source_loss(tmp_path):
     assert {r['plan_id']: r['display_state'] for r in automation} == {
         'fixture-job': State.OK, 'fixture-off': State.EXPECTED_OFFLINE, 'vzdump-unplanned': State.UNKNOWN}
     html = page(type('S', (), dict(settings=settings, store=store, healthy=lambda self: True))(), 'automation', 'x', {})
-    assert 'vzdump fixture-job / 731' in html and 'vzdump poza planami (1 w historii)' in html
+    assert 'vzdump fixture-job / 731' in html and 'vzdump bez harmonogramu (1 w historii)' in html
     assert {r['display_state'] for r in get_automation(sched, DUE + 7200 + 1000)} == {State.STALE}
     store.mark_source_unavailable('fixture/backups', DUE + 7300)
     assert {(r['display_state'], r['display_reason']) for r in get_automation(sched, DUE + 7300)} == {
@@ -184,13 +184,14 @@ def test_panel_separates_automation_rows_and_source_loss(tmp_path):
 AUDITOR = {'/': {'Datastore.Audit': 1, 'Sys.Audit': 1, 'VM.Audit': 1}}
 
 
-def test_filtered_catalog_without_privileges_is_unknown_not_missing(tmp_path):
-    # Proxmox hides backup volumes from tokens without Datastore.AllocateSpace + VM.Backup,
-    # so an empty listing proves nothing.
+def test_filtered_catalog_without_privileges_is_judged_from_task_history(tmp_path):
+    # Proxmox hides backup volumes from tokens without Datastore.AllocateSpace + VM.Backup, so an empty
+    # listing proves nothing: the archive is NOT_VERIFIED and the plan is judged from its vzdump task.
     obs, store, requests = poll(tmp_path, [task(UP1)], {UP1: SCHEDULED}, now=DUE + 7200, catalog=[], permissions=AUDITOR)
     job = {r['plan_id']: r for r in store.backups('fixture/backups', now=DUE + 7200)}['fixture-job']
-    assert job['state'] == State.UNKNOWN and job['reason'] == 'backup_catalog_not_permitted'
-    assert job['archive'] == 'UNKNOWN' and job['automation_state'] == State.OK
+    assert job['state'] == State.OK and job['reason'] == 'backup_job_completed'
+    assert job['archive'] == 'NOT_VERIFIED' and job['archive_reason'] == 'backup_catalog_not_permitted'
+    assert job['automation_state'] == State.OK
     assert not any('/content' in path for _, path in requests)
     granted = {'/storage/fixture-storage': {'Datastore.AllocateSpace': 1}, '/vms/731': {'VM.Backup': 1}, **AUDITOR}
     (tmp_path / 'g').mkdir()
@@ -198,6 +199,7 @@ def test_filtered_catalog_without_privileges_is_unknown_not_missing(tmp_path):
     job = {r['plan_id']: r for r in store.backups('fixture/backups', now=DUE + 7200)}['fixture-job']
     assert job['reason'] == 'backup_archive_missing'
     (tmp_path / 'n').mkdir()
+    # unreadable permissions are a failed observation, not a known gap: still UNKNOWN
     _, store, _ = poll(tmp_path / 'n', [task(UP1)], {UP1: SCHEDULED}, now=DUE + 7200, catalog=[], permissions=None)
     job = {r['plan_id']: r for r in store.backups('fixture/backups', now=DUE + 7200)}['fixture-job']
-    assert job['reason'] == 'backup_catalog_not_permitted'
+    assert job['state'] == State.UNKNOWN and job['reason'] == 'backup_catalog_unavailable'
