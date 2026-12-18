@@ -62,9 +62,9 @@ def test_machine_state_follows_thresholds_and_headline_counts(tmp_path):
     assert "DO OBSERWACJI" in text and "KRYTYCZNE" in text and ">85%</span>" in text
     assert 'aria-label="1 z 3 obiektów sprawnych, 1 do obserwacji, 1 krytycznych, 0 bez danych"' in text
     machines=get(scheduler,"/machines").text
-    assert re.search(r'<details class="mc WARNING" id="machines-fixture/qemu/801">',machines)
-    assert re.search(r'<details class="mc CRITICAL" id="machines-fixture/qemu/802">',machines)
-    assert 'class="mt lv-WARNING" title="RAM 85.0% (Proxmox, z cache gościa)"' in machines
+    assert re.search(r'<tr class="mr WARNING" id="machines-fixture/qemu/801">',machines)
+    assert re.search(r'<tr class="mr CRITICAL" id="machines-fixture/qemu/802">',machines)
+    assert 'class="tm lv-WARNING" title="RAM 85.0% (Proxmox, z cache gościa)"' in machines
 
 
 def test_only_warnings_headline_says_to_watch(tmp_path):
@@ -77,7 +77,7 @@ def test_thresholds_never_hide_a_missing_policy(tmp_path):
     # 803 has no policy (pending -> UNKNOWN); 85 % RAM must not turn that into a mere warning
     scheduler,_=build(tmp_path,[(utc_now()-60,snapshot(cool=.85))],running=(801,802))
     text=get(scheduler,"/machines").text
-    assert re.search(r'<details class="mc UNKNOWN" id="machines-fixture/qemu/803">',text)
+    assert re.search(r'<tr class="mr UNKNOWN" id="machines-fixture/qemu/803">',text)
     assert "Czeka na politykę stanu" in text
 
 
@@ -121,7 +121,7 @@ def test_machine_history_is_stored_and_drawn(tmp_path):
     assert "godz. krytycznie" in machines
 
 
-def test_service_strip_from_samples_and_grouped_chips(tmp_path):
+def test_service_strip_from_samples_and_grouped_rows(tmp_path):
     services=(ServiceSettings("svc-a","srv-one","tcp","fixture.invalid",port=1),
               ServiceSettings("svc-b","srv-one","tcp","fixture.invalid",port=2),
               ServiceSettings("svc-c","srv-two","tcp","fixture.invalid",port=3))
@@ -131,9 +131,10 @@ def test_service_strip_from_samples_and_grouped_chips(tmp_path):
     store.record("svc-a",Observation(State.OK,"tcp_connected",observed_at=now-30))
     store.record("svc-b",Observation(State.OK,"tcp_connected",observed_at=now-30))
     text=get(scheduler,"/services").text
-    assert text.index(">srv-two</span>")<text.index(">srv-one</span>")  # svc-c never checked: UNKNOWN server first
-    assert '<a class="chip OK" href="#services-svc-a"' in text and '<a class="chip UNKNOWN" href="#services-svc-c"' in text
-    one=text[text.index(">srv-one</span>"):]
+    assert text.index(">srv-two</h2>")<text.index(">srv-one</h2>")  # svc-c never checked: UNKNOWN server first
+    assert '<details class="row OK" id="services-svc-a">' in text and '<details class="row UNKNOWN" id="services-svc-c">' in text
+    assert "chip" not in text and "Szczegóły kontroli" not in text  # no repeated chip list above the rows
+    one=text[text.index(">srv-one</h2>"):]
     classes=re.findall(r'<i class="([A-Z]+)"',re.search(r'<span class="bars">(.*?)</span>',one).group(1))
     assert classes[20]=="CRITICAL" and classes[23]=="OK"
 
@@ -249,9 +250,15 @@ def test_vm_ram_91_percent_from_proxmox_is_watch_with_label_not_critical(tmp_pat
     text=get(scheduler,"/").text
     assert '<h1 class="WARNING">1 do obserwacji</h1>' in text and "KRYTYCZNE" not in text
     assert "RAM z cache" in text and "z cache gościa, maks. obserwacja" in text
-    assert 'class="use lv-WARNING"' in text and 'class="use lv-CRITICAL"' not in text
+    assert 'class="use lv-CRITICAL"' not in text
+    # the 91 % is a watch card; the usage list shows only what is not already on a card (no repetition)
+    assert "Pozostałe największe zajęcie" in text and 'hot <span>· RAM z cache</span>' not in text
     machines=get(scheduler,"/machines").text
-    card=re.search(r'<details class="mc ([A-Z_]+)" id="machines-fixture/qemu/802">(.*?)</details>',machines,re.S)
+    row=re.search(r'<tr class="mr ([A-Z_]+)" id="machines-fixture/qemu/802">(.*?)</tr>',machines,re.S)
+    assert row.group(1)=="WARNING" and "RAM z cache 91% ≥ 80%" in row.group(2)
+    assert 'class="tm lv-WARNING" title="RAM 91.0% (Proxmox, z cache gościa)"><span class="mv lv-WARNING">91%*</span>' in row.group(2)
+    detail=get(scheduler,"/machines?m=fixture/qemu/802").text
+    card=re.search(r'<section class="card mdet ([A-Z_]+)" id="szczegoly"(.*?)</section>',detail,re.S)
     assert card.group(1)=="WARNING"
     assert "RAM z cache 91% ≥ 80%" in card.group(2) and "<dt>RAM (Proxmox, z cache)</dt>" in card.group(2)
     assert 'class="mt lv-WARNING" title="RAM 91.0% (Proxmox, z cache gościa)"><span>RAM*</span>' in card.group(2)
@@ -267,7 +274,8 @@ def test_lxc_and_node_ram_thresholds_unchanged(tmp_path):
     objects=[InventoryObject("fixture/lxc/901","lxc","ct-a"),InventoryObject("fixture/node/n1","node","n1")]
     store.apply_inventory("fixture",objects,utc_now()-60,observations={
         "fixture/lxc/901":("running",metrics(ram=.91)),"fixture/node/n1":("online",metrics(ram=.92))})
-    text=get(build_scheduler(settings,store),"/machines").text
+    scheduler=build_scheduler(settings,store)
     for key in ("fixture/lxc/901","fixture/node/n1"):
-        card=re.search(r'<details class="mc ([A-Z_]+)" id="machines-'+key+r'">(.*?)</details>',text,re.S)
+        text=get(scheduler,"/machines?m="+key).text
+        card=re.search(r'<section class="card mdet ([A-Z_]+)" id="szczegoly"(.*?)</section>',text,re.S)
         assert card.group(1)=="CRITICAL" and "z cache" not in card.group(2) and "<dt>RAM</dt>" in card.group(2)

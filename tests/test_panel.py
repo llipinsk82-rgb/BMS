@@ -44,14 +44,16 @@ def test_machine_policy_requires_csrf_and_escapes_names(tmp_path):
                           observations={key:("running",{})})
     with TestClient(create_app(scheduler),base_url="https://fixture.invalid") as client:
         auth=("operator","synthetic-long-password")
-        r=client.get("/machines",auth=auth)
+        assert "&lt;script&gt;" in client.get("/machines",auth=auth).text
+        r=client.get("/machines?m="+key,auth=auth)  # the policy form lives in the detail panel
         assert "&lt;script&gt;" in r.text and "<script>alert(1)</script>" not in r.text
         csrf=re.search(r'name="csrf" value="([^"]+)"',r.text).group(1)
         data={"csrf":"wrong","object_id":key,"expected_state":"running"}
         assert client.post("/machine-policy",data=data,auth=auth).status_code==403
         data["csrf"]=csrf
         assert client.post("/machine-policy",data=data,auth=auth,headers={"Origin":"https://else.invalid"}).status_code==403
-        assert client.post("/machine-policy",data=data,auth=auth,follow_redirects=False).status_code==303
+        r=client.post("/machine-policy",data=data,auth=auth,follow_redirects=False)
+        assert r.status_code==303 and r.headers["location"]=="/machines?m=fixture/qemu/731#szczegoly"
         assert store.inventory("fixture")[0]["expected_state"]=="running"
 
 
