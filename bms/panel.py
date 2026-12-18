@@ -30,7 +30,18 @@ REASONS={"no_observation":"Nie wykonano jeszcze kontroli.","observation_stale":"
          "http_content_mismatch":"Nieprawidłowa treść odpowiedzi HTTP.","http_status_mismatch":"Nieoczekiwany kod HTTP.",
          "backup_task_attribution_unknown":"Nie można przypisać zadania do harmonogramu.",
          "backup_source_unavailable":"Źródło kopii niedostępne.","sentinel_source_unavailable":"Brak odczytu z Hubu.",
-         "unexpected_machine_state":"Stan niezgodny z oczekiwaniem.","expected_state":"Stan zgodny z oczekiwaniem."}
+         "unexpected_machine_state":"Stan niezgodny z oczekiwaniem.","expected_state":"Stan zgodny z oczekiwaniem.",
+         "http_contract_met":"Odpowiedź HTTP zgodna z oczekiwaniem.","tcp_connected":"Połączenie TCP nawiązane.",
+         "tls_verified":"Certyfikat TLS zweryfikowany.","dns_resolved":"Nazwa DNS rozwiązana zgodnie z oczekiwaniem.",
+         "service_unreachable":"Usługa nieosiągalna.","service_timeout":"Przekroczono czas odpowiedzi.",
+         "tls_verification_failed":"Weryfikacja TLS nie powiodła się.","tls_expiry_unknown":"Nieznana data wygaśnięcia certyfikatu.",
+         "dns_no_addresses":"Nazwa DNS nie zwraca adresów.","dns_address_mismatch":"DNS zwraca nieoczekiwane adresy.",
+         "service_ca_unavailable":"Brak pliku CA dla kontroli.","http_response_too_large":"Odpowiedź HTTP zbyt duża do oceny.",
+         "service_contract_error":"Błąd wykonania kontroli.","backup_observation_stale":"Odczyt kopii jest nieaktualny.",
+         "sentinel_snapshot_stale":"Odczyt z Hubu jest nieaktualny.","agent_offline":"Agent offline.",
+         "agent_online":"Agent online.","agent_heartbeat_stale":"Heartbeat agenta jest nieaktualny.",
+         "agent_state_unknown":"Nieznany stan agenta.","agent_revoked":"Agent odwołany.","expected_offline":"Planowo wyłączony."}
+SEVERITY={"CRITICAL":0,"WARNING":1,"UNKNOWN":2,"STALE":3,"MAINTENANCE":4,"EXPECTED_OFFLINE":5,"OK":6}
 CSS="""
 :root{color-scheme:dark;--bg:#101418;--panel:#1a2027;--line:#333d48;--text:#e5e9ef;--muted:#aab5c4;--accent:#72a9e6}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif;line-height:1.5}
@@ -42,7 +53,7 @@ p{margin:8px 0}.muted{color:var(--muted)}.summary{display:flex;flex-wrap:wrap;ga
 .table{overflow-x:auto;border:1px solid var(--line);border-radius:6px;margin:10px 0}table{border-collapse:collapse;width:100%;text-align:left;min-width:420px}th,td{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--muted);background:var(--panel);text-transform:uppercase}tr:last-child td{border-bottom:0}
 .state{font-weight:650}.OK{color:#76d3a0}.WARNING{color:#ffd084}.CRITICAL{color:#ff9090}.UNKNOWN,.STALE,.MAINTENANCE,.EXPECTED_OFFLINE{color:#aab5c4}
 a{color:var(--accent)}select,button{background:#222a33;color:var(--text);border:1px solid var(--line);border-radius:5px;padding:7px;max-width:100%}button{cursor:pointer}form{display:flex;gap:6px;flex-wrap:wrap}footer{color:var(--muted);font-size:12px;margin-top:24px}
-@media(max-width:700px){header{padding:13px 14px}.layout{display:block}nav{display:flex;overflow-x:auto;padding:6px;border-right:0;border-bottom:1px solid var(--line)}nav a{flex-shrink:0;white-space:nowrap;font-size:13px}main{padding:15px}h1{font-size:21px}.tile{min-width:140px}th,td{padding:8px}}
+@media(max-width:700px){.table{overflow-x:visible}table{min-width:0}thead{display:none}table,tbody,tr,td{display:block}tr{border-bottom:1px solid var(--line);padding:4px 0}tr:last-child{border-bottom:0}td{border:0;padding:3px 12px;display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px;overflow-wrap:anywhere}td::before{content:attr(data-label);color:var(--muted);font-size:12px;text-transform:uppercase;padding-top:2px}header{padding:13px 14px}.layout{display:block}nav{display:flex;overflow-x:auto;padding:6px;border-right:0;border-bottom:1px solid var(--line)}nav a{flex-shrink:0;white-space:nowrap;font-size:13px}main{padding:15px}h1{font-size:21px}.tile{min-width:140px}th,td{padding:8px}}
 """
 
 
@@ -81,7 +92,21 @@ def reason(value):
 def table(headers,rows):
     if not rows:
         return '<p class="muted">Brak dostępnych danych. Nie oznacza to sprawności.</p>'
-    return '<div class="table"><table><thead><tr>'+''.join(f'<th>{e(h)}</th>' for h in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{cell}</td>' for cell in row)+'</tr>' for row in rows)+'</tbody></table></div>'
+    return '<div class="table"><table><thead><tr>'+''.join(f'<th>{e(h)}</th>' for h in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td data-label="{e(h)}">{cell}</td>' for h,cell in zip(headers,row))+'</tr>' for row in rows)+'</tbody></table></div>'
+
+
+def severity(value):
+    return SEVERITY.get(str(value),SEVERITY["UNKNOWN"])
+
+
+def by_severity(rows,key):
+    """Problems first; stable, so equal states keep their configured order."""
+    return sorted(rows,key=lambda r:severity(r[key]))
+
+
+def oldest(values):
+    values=[v for v in values if v is not None]
+    return min(values) if values else None
 
 
 def percent(used,total):
@@ -113,8 +138,11 @@ def get_backups(scheduler,now):
 def get_agents(scheduler,now):
     cfg=scheduler.settings.sentinel
     if not cfg: return []
-    return [dict(row,display_state=assess_agent(row,cfg,now,source_available=row["source_available"],observed_at=row["observed_at"])[0])
-            for row in scheduler.store.agents(cfg.source_id)]
+    result=[]
+    for row in scheduler.store.agents(cfg.source_id):
+        st,why=assess_agent(row,cfg,now,source_available=row["source_available"],observed_at=row["observed_at"])
+        result.append(dict(row,display_state=st,display_reason=why))
+    return result
 
 
 def get_services(scheduler,now):
@@ -137,19 +165,25 @@ def summary_state(values):
 
 def page(scheduler,section,csrf,channels):
     now=utc_now()
-    machines=get_machines(scheduler,now)
-    backups=get_backups(scheduler,now)
-    services=get_services(scheduler,now)
-    agents=get_agents(scheduler,now)
+    machines=by_severity(get_machines(scheduler,now),"display_state")
+    backups=by_severity(get_backups(scheduler,now),"state")
+    services=by_severity(get_services(scheduler,now),"state")
+    agents=by_severity(get_agents(scheduler,now),"display_state")
     events=get_events(scheduler)
     active=[r for r in events if r["closed_at"] is None]
     title=dict(SECTIONS)[section]
     if section=="dashboard":
-        groups=[("machines",[r["display_state"] for r in machines]),("backups",[r["state"] for r in backups]),
-                ("services",[r["state"] for r in services]),("sentinel",[r["display_state"] for r in agents]),("automation",[])]
-        overall=summary_state([summary_state(v) for _,v in groups]+[r["state"] for r in active if not r["suppressed_by"]])
+        objects={"machines":[(r["name"],r["display_state"],r["display_reason"],r["observed_at"]) for r in machines],
+                 "backups":[(f'{r["plan_id"]} / {r["vmid"]}',r["state"],r.get("reason"),r["observed_at"]) for r in backups],
+                 "services":[(r["check_id"],r["state"],r["reason"],r["observed_at"]) for r in services],
+                 "sentinel":[(r["hostname"],r["display_state"],r["display_reason"],r["observed_at"]) for r in agents],
+                 "automation":[]}
+        groups=[(key,[o[1] for o in rows],oldest(o[3] for o in rows)) for key,rows in objects.items()]
+        overall=summary_state([summary_state(v) for _,v,_ in groups]+[r["state"] for r in active if not r["suppressed_by"]])
+        problems=sorted(((key,)+o for key,rows in objects.items() for o in rows if str(o[1]) not in ("OK","EXPECTED_OFFLINE")),key=lambda o:severity(o[2]))
         content=f'<p>Stan ogólny: {state(overall)} · BMS: {state(State.OK if scheduler.healthy() else State.UNKNOWN)}</p><p class="muted">Czas widoku: {e(when(now))}. Kontrole z perspektywy BMS, nie internetu.</p>'
-        content+='<div class="summary">'+''.join(f'<div class="tile"><a href="/{key}">{e(dict(SECTIONS)[key])}</a><p>{state(summary_state(values))}</p><span class="muted">{len(values)} obiektów</span></div>' for key,values in groups)+'</div>'
+        content+='<h2>Wymagają uwagi</h2>'+(table(("Obiekt","Sekcja","Stan","Powód","Odczyt"),[(e(name),f'<a href="/{key}">{e(dict(SECTIONS)[key])}</a>',state(st),reason(why),e(when(seen))) for key,name,st,why,seen in problems]) if problems else '<p class="muted">Brak obiektów z problemem lub brakiem danych w skonfigurowanych źródłach.</p>')
+        content+='<div class="summary">'+''.join(f'<div class="tile"><a href="/{key}">{e(dict(SECTIONS)[key])}</a><p>{state(summary_state(values))}</p><span class="muted">{len(values)} obiektów · Najstarszy odczyt: {e(when(seen))}</span></div>' for key,values,seen in sorted(groups,key=lambda g:severity(summary_state(g[1]))))+'</div>'
         content+='<h2>Aktywne incydenty</h2>'+table(("Kontrola","Stan","Problem","Od","Wpływ"),[(e(r["check_id"]),state(r["state"]),reason(r["reason"]),e(when(r["opened_at"])),e(r["suppressed_by"] or "—")) for r in active])
     elif section=="machines":
         rows=[]

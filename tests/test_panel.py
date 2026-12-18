@@ -53,3 +53,50 @@ def test_machine_policy_requires_csrf_and_escapes_names(tmp_path):
         assert client.post("/machine-policy",data=data,auth=auth,headers={"Origin":"https://else.invalid"}).status_code==403
         assert client.post("/machine-policy",data=data,auth=auth,follow_redirects=False).status_code==303
         assert store.inventory("fixture")[0]["expected_state"]=="running"
+
+
+def services_fixture(tmp_path):
+    from bms.services import ServiceSettings
+    from bms.models import Observation, State
+    p=tmp_path/"password"
+    p.write_text("synthetic-long-password")
+    p.chmod(0o600)
+    services=(ServiceSettings("svc-a-ok","obj-a","tcp","fixture.invalid",port=1),
+              ServiceSettings("svc-b-never","obj-b","tcp","fixture.invalid",port=2),
+              ServiceSettings("svc-c-down","obj-c","tcp","fixture.invalid",port=3))
+    settings=Settings(tmp_path/"db.sqlite",panel=PanelSettings("operator",p),services=services)
+    store=Store(settings.database)
+    scheduler=build_scheduler(settings,store)
+    for s in services:
+        store.register(s.spec())
+    now=utc_now()
+    store.record("svc-a-ok",Observation(State.OK,"tcp_connected",observed_at=now))
+    store.record("svc-c-down",Observation(State.CRITICAL,"service_unreachable",observed_at=now))
+    return scheduler
+
+
+def test_problems_are_listed_before_healthy_rows(tmp_path):
+    scheduler=services_fixture(tmp_path)
+    client=TestClient(create_app(scheduler),base_url="https://fixture.invalid")  # no lifespan: no live probes
+    text=client.get("/services",auth=("operator","synthetic-long-password")).text
+    assert text.index("svc-c-down")<text.index("svc-b-never")<text.index("svc-a-ok")
+
+
+def test_dashboard_names_problem_objects_with_freshness(tmp_path):
+    scheduler=services_fixture(tmp_path)
+    client=TestClient(create_app(scheduler),base_url="https://fixture.invalid")  # no lifespan: no live probes
+    text=client.get("/",auth=("operator","synthetic-long-password")).text
+    problems=text[text.index("Wymagają uwagi"):text.index("Aktywne incydenty")]
+    assert "svc-c-down" in problems and "svc-b-never" in problems and "svc-a-ok" not in problems
+    assert problems.index("svc-c-down")<problems.index("svc-b-never")
+    assert "Nie wykonano jeszcze kontroli." in problems
+    assert "Najstarszy odczyt" in text
+    assert text.index("Wymagają uwagi")<text.index('class="summary"')
+
+
+def test_tables_label_every_cell_for_stacked_mobile_layout(tmp_path):
+    scheduler=services_fixture(tmp_path)
+    client=TestClient(create_app(scheduler),base_url="https://fixture.invalid")  # no lifespan: no live probes
+    text=client.get("/services",auth=("operator","synthetic-long-password")).text
+    assert '<td data-label="Odczyt">' in text and '<td>' not in text
+    assert "Połączenie TCP nawiązane." in text and "Kod kontroli: tcp_connected" not in text
