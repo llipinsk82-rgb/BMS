@@ -61,3 +61,23 @@ def usage_state(value: float | None) -> State | None:
     if value is None:
         return None
     return State.CRITICAL if value >= USAGE_CRITICAL else State.WARNING if value >= USAGE_WARNING else State.OK
+
+
+def ram_includes_cache(kind: str) -> bool:
+    """Proxmox VM memory (mem = balloon total_mem - free_mem, i.e. MemFree-based) counts the guest page
+    cache as used. No read-only (PVEAuditor / VM.GuestAgent.Audit) endpoint exposes the guest's
+    MemAvailable, so every QEMU RAM figure is cache-inclusive. LXC and node values are not."""
+    return kind == "qemu"
+
+
+def usage_level(cpu, ram, disk, ram_cached: bool = False) -> State | None:
+    """Worst threshold state. A RAM value that includes the guest cache is capped at WARNING:
+    it can never make a machine CRITICAL on its own."""
+    states = [usage_state(v) for v in (cpu, disk) if v is not None]
+    if ram is not None:
+        level = usage_state(ram)
+        states.append(State.WARNING if ram_cached and level == State.CRITICAL else level)
+    for candidate in (State.CRITICAL, State.WARNING, State.OK):
+        if candidate in states:
+            return candidate
+    return None
