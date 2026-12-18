@@ -53,6 +53,8 @@ def test_backup_poll_and_persist_source_loss(tmp_path, monkeypatch):
                     dict(id='dynamic',vmid='732',all=1,node='fixture-node',storage='fixture-storage',schedule='00:00',enabled=1)]})
             if path.endswith('/tasks'):
                 return httpx.Response(200,json={'data':[dict(type='vzdump',id='731',status='OK',endtime=now-1)]})
+            if path.endswith('/access/permissions'):
+                return httpx.Response(200,json={'data':{'/':{'Datastore.AllocateSpace':1,'VM.Backup':1}}})
             return httpx.Response(200,json={'data':[dict(vmid=731,volid='fixture-storage:backup/fixture.tar',ctime=now-2)]})
         async with ProxmoxClient('https://fixture.invalid','fixture@pve!monitor','dummy',transport=httpx.MockTransport(handler)) as client:
             probe = BackupPoll(store,'fixture/backups',client,'UTC',3600)

@@ -40,7 +40,19 @@ REASONS={"no_observation":"Nie wykonano jeszcze kontroli.","observation_stale":"
          "service_contract_error":"Błąd wykonania kontroli.","backup_observation_stale":"Odczyt kopii jest nieaktualny.",
          "sentinel_snapshot_stale":"Odczyt z Hubu jest nieaktualny.","agent_offline":"Agent offline.",
          "agent_online":"Agent online.","agent_heartbeat_stale":"Heartbeat agenta jest nieaktualny.",
-         "agent_state_unknown":"Nieznany stan agenta.","agent_revoked":"Agent odwołany.","expected_offline":"Planowo wyłączony."}
+         "agent_state_unknown":"Nieznany stan agenta.","agent_revoked":"Agent odwołany.","expected_offline":"Planowo wyłączony.",
+         "backup_catalog_not_permitted":"Token tylko do odczytu nie widzi listy archiwów (wymaga VM.Backup i Datastore.AllocateSpace).",
+         "backup_catalog_unavailable":"Lista archiwów niedostępna.","backup_archive_missing":"Brak archiwum po terminie.",
+         "backup_job_failed":"Zadanie kopii zakończone błędem.","backup_present":"Kopia wykonana w terminie.",
+         "backup_disabled":"Plan kopii celowo wyłączony.",
+         "automation_completed":"Wykonano w terminie.","automation_failed":"Ostatnie uruchomienie zakończone błędem.",
+         "automation_missed":"Brak uruchomienia w oczekiwanym oknie.","automation_disabled":"Zadanie celowo wyłączone.",
+         "automation_running":"Zadanie w trakcie.","automation_overdue":"Zadanie trwa dłużej niż okno tolerancji.",
+         "automation_completion_pending":"Oczekiwanie na zakończenie w oknie tolerancji.",
+         "automation_outcome_unknown":"Wynik z ostrzeżeniami lub nieczytelny.",
+         "automation_history_incomplete":"Historia zadań niepełna; nie można rozstrzygnąć.",
+         "automation_attribution_ambiguous":"Kilka planów o tych samych parametrach; przypisanie niejednoznaczne.",
+         "automation_schedule_unknown":"Uruchomienia spoza planów Proxmox; harmonogram nieznany."}
 SEVERITY={"CRITICAL":0,"WARNING":1,"UNKNOWN":2,"STALE":3,"MAINTENANCE":4,"EXPECTED_OFFLINE":5,"OK":6}
 CSS="""
 :root{color-scheme:dark;--bg:#101418;--panel:#1a2027;--line:#333d48;--text:#e5e9ef;--muted:#aab5c4;--accent:#72a9e6}
@@ -130,9 +142,28 @@ def get_machines(scheduler,now):
     return result
 
 
-def get_backups(scheduler,now):
+def _backup_snapshot(scheduler,now):
     source=scheduler.settings.proxmox
     return scheduler.store.backups(source.source_id+"/backups",now=now) if source and source.backup_enabled else []
+
+
+def get_backups(scheduler,now):
+    return [r for r in _backup_snapshot(scheduler,now) if not r.get("automation_only")]
+
+
+def get_automation(scheduler,now):
+    """vzdump plans and unplanned runs; source loss and staleness override the stored state."""
+    result=[]
+    for r in _backup_snapshot(scheduler,now):
+        if "automation_state" not in r:continue
+        if not r["source_available"]:
+            st,why=State.UNKNOWN,"backup_source_unavailable"
+        elif r["state"]==State.STALE.value:
+            st,why=State.STALE,"backup_observation_stale"
+        else:
+            st,why=State(r["automation_state"]),r["automation_reason"]
+        result.append(dict(r,display_state=st,display_reason=why))
+    return result
 
 
 def get_agents(scheduler,now):
@@ -169,6 +200,7 @@ def page(scheduler,section,csrf,channels):
     backups=by_severity(get_backups(scheduler,now),"state")
     services=by_severity(get_services(scheduler,now),"state")
     agents=by_severity(get_agents(scheduler,now),"display_state")
+    automation=by_severity(get_automation(scheduler,now),"display_state")
     events=get_events(scheduler)
     active=[r for r in events if r["closed_at"] is None]
     title=dict(SECTIONS)[section]
@@ -177,7 +209,7 @@ def page(scheduler,section,csrf,channels):
                  "backups":[(f'{r["plan_id"]} / {r["vmid"]}',r["state"],r.get("reason"),r["observed_at"]) for r in backups],
                  "services":[(r["check_id"],r["state"],r["reason"],r["observed_at"]) for r in services],
                  "sentinel":[(r["hostname"],r["display_state"],r["display_reason"],r["observed_at"]) for r in agents],
-                 "automation":[]}
+                 "automation":[(f'vzdump {r["plan_id"]} / {r["vmid"]}',r["display_state"],r["display_reason"],r["observed_at"]) for r in automation]}
         groups=[(key,[o[1] for o in rows],oldest(o[3] for o in rows)) for key,rows in objects.items()]
         overall=summary_state([summary_state(v) for _,v,_ in groups]+[r["state"] for r in active if not r["suppressed_by"]])
         problems=sorted(((key,)+o for key,rows in objects.items() for o in rows if str(o[1]) not in ("OK","EXPECTED_OFFLINE")),key=lambda o:severity(o[2]))
@@ -209,7 +241,10 @@ def page(scheduler,section,csrf,channels):
     elif section=="sentinel":
         content=table(("Agent","Stan","Wersja","Ostatni heartbeat","Odczyt"),[(e(r["hostname"]),state(r["display_state"]),e(r["agent_version"] if r["source_available"] and r["display_state"]!=State.STALE else None),e(when(r["last_seen_at"])),e(when(r["observed_at"]))) for r in agents])
     elif section=="automation":
-        content='<p class="muted">Nie skonfigurowano jeszcze zweryfikowanego źródła wyników automatyzacji.</p>'
+        content='<p class="muted">Źródło: historia zadań vzdump w Proxmox (tylko odczyt). Zadanie liczy się do planu tylko, gdy jego log wskazuje te same maszyny, storage i węzeł w oknie harmonogramu. Inne automatyzacje (cron, timery systemd) nie mają zweryfikowanego źródła.</p>'+table(("Zadanie","Stan","Powód","Harmonogram","Termin","Ostatni przebieg","Wynik","Odczyt"),
+            [(e(f'vzdump {r["plan_id"]} / {r["vmid"]}' if not r.get("automation_only") else f'vzdump poza planami ({r.get("runs_seen")} w historii)'),
+              state(r["display_state"]),reason(r["display_reason"]),e(r.get("schedule")),e(when(r.get("due_at"))),
+              e(when(r.get("last_run_at"))),e(r.get("last_run_status")),e(when(r["observed_at"]))) for r in automation])
     elif section=="events":
         content=table(("ID","Kontrola","Stan","Powód","Od","Zamknięcie","Powiadomienie"),[(e(f'BMS-{r["id"]:06d}'),e(r["check_id"]),state(r["state"]),reason(r["reason"]),e(when(r["opened_at"])),e(when(r["closed_at"])),e(r["delivery_state"])) for r in events])
     else:
