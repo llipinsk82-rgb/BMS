@@ -7,6 +7,7 @@ from .models import validate_id, CheckSpec
 from .services import ServiceSettings
 from .incidents import IncidentPolicy
 from .adapters.sentinel import SentinelSettings
+from .adapters.guest_telemetry import GuestTelemetrySettings
 from .delivery import TelegramSettings, WatchdogSettings
 from .panel import PanelSettings
 from .automation import ExternalVzdump
@@ -121,12 +122,22 @@ class Settings:
     services: tuple[ServiceSettings, ...] = ()
     incidents: tuple[IncidentPolicy, ...] = ()
     sentinel: SentinelSettings | None = None
+    guest_telemetry: GuestTelemetrySettings | None = None
     telegram: TelegramSettings | None = None
     watchdog: WatchdogSettings | None = None
     panel: PanelSettings | None = None
     known_gaps: tuple[KnownGap, ...] = ()
 
     def __post_init__(self):
+        if self.guest_telemetry is not None:
+            guest = self.guest_telemetry
+            if (self.sentinel is not None and
+                    (guest.source_id == self.sentinel.source_id or guest.token_file == self.sentinel.token_file)):
+                raise ValueError("guest telemetry requires its own source ID and credential file")
+            if self.proxmox is not None and guest.source_id in (
+                self.proxmox.source_id, self.proxmox.source_id + "/backups"
+            ):
+                raise ValueError("guest telemetry requires its own source ID")
         if type(self.concurrency) is not int or not 1 <= self.concurrency <= 16:
             raise ValueError("concurrency must be an integer between 1 and 16")
         for name, low, high in (("scheduler_tick", .05, 10), ("health_max_age", 1, 300), ("retention_interval", 1, 86400)):
@@ -202,6 +213,16 @@ def load_settings(path: Path) -> Settings:
                     raise ValueError("invalid Sentinel file path")
                 source[key]=path.parent/Path(source[key])
         data["sentinel"]=SentinelSettings(**source)
+    if "guest_telemetry" in data:
+        source=data["guest_telemetry"]
+        if not isinstance(source,dict) or set(source)-set(GuestTelemetrySettings.__dataclass_fields__):
+            raise ValueError("invalid guest telemetry configuration")
+        for key in ("token_file","ca_file"):
+            if key in source:
+                if not isinstance(source[key],str) or not source[key].strip():
+                    raise ValueError("invalid guest telemetry file path")
+                source[key]=path.parent/Path(source[key])
+        data["guest_telemetry"]=GuestTelemetrySettings(**source)
     for section,kind,paths in (("telegram",TelegramSettings,("token_file","chat_id_file")),("watchdog",WatchdogSettings,("ping_id_file",))):
         if section in data:
             row=data[section]

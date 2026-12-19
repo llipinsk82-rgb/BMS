@@ -11,6 +11,7 @@ from .scheduler import Scheduler
 from .storage import Store
 from .services import probe_service
 from .adapters.sentinel import SentinelPoll
+from .adapters.guest_telemetry import GuestTelemetryPoll
 
 
 def read_secret(path: Path) -> str:
@@ -76,4 +77,14 @@ def build_scheduler(settings: Settings, store: Store) -> Scheduler:
                 return Observation(State.UNKNOWN,"source_credentials_unavailable",observed_at=now)
             return await SentinelPoll(store,sentinel,token)()
         checks.append((sentinel.spec(),poll_sentinel))
+    if (guest := settings.guest_telemetry) is not None:
+        async def poll_guest_telemetry():
+            try:
+                poll=GuestTelemetryPoll(store,guest,read_secret(guest.token_file))
+            except (OSError,ValueError):
+                now=utc_now()
+                store.mark_source_unavailable(guest.source_id,now)
+                return Observation(State.UNKNOWN,"source_credentials_unavailable",observed_at=now)
+            return await poll()
+        checks.append((guest.spec(),poll_guest_telemetry))
     return Scheduler(settings, store, checks)

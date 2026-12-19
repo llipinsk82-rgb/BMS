@@ -59,8 +59,14 @@ retention_interval = 3600.0
 # token_file = "credentials/sentinel-token"
 # expected_online = []
 # expected_offline = []
+
+# Guest RAM: scoped Sentinel BS telemetry API, own origin and own bearer (bms_ + 43 chars), separate from [sentinel].
+# [guest_telemetry]
+# source_id = "example-guest-telemetry"
+# origin = "https://telemetry.example.invalid"
+# token_file = "credentials/bms-telemetry-token"
 # guest_memory_max_age = 180
-# [sentinel.guest_hosts]          # Proxmox object id -> Sentinel host_id inside that guest
+# [guest_telemetry.guest_hosts]   # Proxmox object id -> Sentinel host UUID inside that guest
 # "example-env/qemu/101" = "00000000-0000-0000-0000-000000000000"
 
 # [telegram]

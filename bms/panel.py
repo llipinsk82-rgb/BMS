@@ -57,6 +57,9 @@ REASONS={"no_observation":"Nie wykonano jeszcze kontroli.","observation_stale":"
          "agent_online":"Agent online.","agent_heartbeat_stale":"Heartbeat agenta jest nieaktualny.",
          "agent_state_unknown":"Nieznany stan agenta.","agent_revoked":"Agent odwołany.","expected_offline":"Planowo wyłączony.",
          "sentinel_inventory_unavailable":"Lista agentów niedostępna.",
+         "guest_telemetry_received":"Telemetria gości odebrana.","guest_telemetry_partial":"Telemetria gości odebrana częściowo.",
+         "guest_telemetry_unauthorized":"Telemetria gości: brak autoryzacji.","guest_telemetry_unavailable":"Telemetria gości niedostępna.",
+         "guest_telemetry_missing":"Telemetria gości: brak danych.",
          "source_contract_error":"Nieprawidłowa odpowiedź źródła.","source_http_error":"Źródło zwróciło błąd HTTP.",
          "source_read_failed":"Odczyt ze źródła nie powiódł się.","source_response_too_large":"Odpowiedź źródła zbyt duża.",
          "backup_catalog_not_permitted":"Token tylko do odczytu nie widzi listy archiwów (wymaga VM.Backup i Datastore.AllocateSpace).",
@@ -418,10 +421,14 @@ def meter(label,value,cached=False):
 
 def guest_agents(scheduler):
     """{object_id: stored agent row or None} for guests mapped to a Sentinel host in the configuration."""
-    cfg=scheduler.settings.sentinel
-    if not cfg or not cfg.guest_hosts:return {}
-    by_host={a["host_id"]:a for a in scheduler.store.agents(cfg.source_id)}
-    return {object_id:by_host.get(host_id) for object_id,host_id in cfg.guest_hosts}
+    cfg=scheduler.settings.guest_telemetry
+    if not cfg:
+        legacy = scheduler.settings.sentinel
+        return dict.fromkeys(object_id for object_id, _ in legacy.guest_hosts) if legacy else {}
+    if not cfg.guest_hosts:
+        return {}
+    by_mapping = {(a.get("object_id"), a["host_id"]): a for a in scheduler.store.agents(cfg.source_id)}
+    return {object_id: by_mapping.get((object_id, host_id)) for object_id, host_id in cfg.guest_hosts}
 
 
 def ram_view(r):
@@ -434,7 +441,7 @@ def get_machines(scheduler,now):
     if not source: return []
     result=[]
     guests=guest_agents(scheduler)
-    max_age=scheduler.settings.sentinel.guest_memory_max_age if scheduler.settings.sentinel else 180
+    max_age=scheduler.settings.guest_telemetry.guest_memory_max_age if scheduler.settings.guest_telemetry else 180
     for row in scheduler.store.inventory(source.source_id):
         configured=source.configured_policy(row["kind"],row["object_id"])
         expected=configured or row["expected_state"]
@@ -1239,6 +1246,22 @@ def section_head(section,items,configured,strip_html=""):
     return f'<section class="card">{kpi(section,items,configured,strip_html,link=False,title=True)}</section>'
 
 
+def fleet_notice(scheduler,now):
+    """Explicit banner when the fleet-health source cannot deliver a usable snapshot (never shown as OK)."""
+    cfg=scheduler.settings.sentinel
+    try:
+        cur=scheduler.store.current(cfg.source_id,now=now)
+    except KeyError:
+        return ""
+    if cur["state"]==State.OK.value:
+        return ""
+    why=cur["reason"]
+    text=("Hub nie udostępnia listy agentów (np. /api/hosts zwraca 404 po wdrożeniu Sentinel BS PR #13). Stan floty: NIEZNANY. "
+          "Wymagany osobny, autoryzowany kontrakt tylko do odczytu." if why=="sentinel_inventory_unavailable"
+          else f"Brak aktualnego odczytu floty (powód: {REASONS.get(why,why)}). Stan floty: NIEZNANY, nie OK.")
+    return f'<section class="card UNKNOWN"><p class="empty" role="status">{e(text)}</p></section>'
+
+
 def page(scheduler,section,csrf,channels,selected=None):
     now=utc_now()
     settings=scheduler.settings
@@ -1261,7 +1284,7 @@ def page(scheduler,section,csrf,channels,selected=None):
         counts[key]=(len(bad),norm(summary_state(bad)) if bad else "OK")
     counts["events"]=(len(active),norm(summary_state([r["state"] for r in active])) if active else "OK")
     title=dict(SECTIONS)[section]
-    machines_hist=machine_history(scheduler.store,machines,now,scheduler.settings.sentinel.guest_memory_max_age if scheduler.settings.sentinel else 180) if section in ("dashboard","machines") else {}
+    machines_hist=machine_history(scheduler.store,machines,now,scheduler.settings.guest_telemetry.guest_memory_max_age if scheduler.settings.guest_telemetry else 180) if section in ("dashboard","machines") else {}
     sect_strip=lambda key:strip(hourly(section_history(scheduler,key,machines_hist,now),now),dict(SECTIONS)[key],now)
     if section=="dashboard":
         content=dashboard(scheduler,by_section,configured,machines,machines_hist,backups,active,now)
@@ -1317,8 +1340,9 @@ def page(scheduler,section,csrf,channels,selected=None):
         if not configured["sentinel"]:
             content=section_head("sentinel",items,False)+card('<p class="empty">Źródło Sentinel nie jest skonfigurowane (brak tokenu Hubu tylko do odczytu). Stan agentów: brak danych.</p>')
         else:
-            content=(section_head("sentinel",items,True,'<span class="strip"><span class="sc">BEZ HISTORII</span></span>')
-                     +card(row_list(items,now),cap="Agenci",count=len(items)))
+            content=section_head("sentinel",items,True,'<span class="strip"><span class="sc">BEZ HISTORII</span></span>')
+            content+=fleet_notice(scheduler,now)
+            content+=card(row_list(items,now,"Brak danych o agentach — to nie oznacza, że flota jest sprawna."),cap="Agenci",count=len(items))
     elif section=="automation":
         items=by_section["automation"]
         content=section_head("automation",items,configured["automation"],sect_strip("automation"))

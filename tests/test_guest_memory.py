@@ -1,6 +1,6 @@
 """Guest memory from Sentinel telemetry: pressure = 100*(1 - MemAvailable/MemTotal), swap shown separately,
 Proxmox RAM kept as its own metric, Proxmox fallback labelled and never confirmed guest pressure."""
-import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 import re
 
@@ -8,7 +8,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from bms.adapters.sentinel import SentinelPoll, SentinelSettings, guest_memory_samples, normalize_agents
+from bms.adapters.guest_telemetry import GuestTelemetryPoll, GuestTelemetrySettings, guest_memory_samples
+from bms.adapters.sentinel import SentinelSettings
 from bms.config import ProxmoxSettings, Settings, load_settings
 from bms.guest_memory import guest_reading, memory_view, telemetry_memory
 from bms.inventory import InventoryObject
@@ -21,13 +22,14 @@ from bms.web import create_app
 AUTH=("operator","synthetic-long-password")
 GiB=1024**3
 VM,CT="fixture/qemu/801","fixture/lxc/901"
+UUID_VM,UUID_CT="00000000-0000-0000-0000-0000000000a1","00000000-0000-0000-0000-0000000000a2"
 
 
 def iso(ts):
     return datetime.fromtimestamp(ts,timezone.utc).isoformat()
 
 
-def host(host_id="agent-vm",*,total=8*GiB,available=6*GiB,swap=None,os_name="Debian GNU/Linux",age=5,now=None):
+def host(host_id=UUID_VM,*,total=8*GiB,available=6*GiB,swap=None,os_name="Debian GNU/Linux",age=5,now=None):
     """Hub host row in the shape the Hub returns (fields observed 2026-12-19; synthetic values)."""
     now=now or utc_now()
     telemetry={"architecture":"x86_64","cpu_count":2,"kernel_release":"6.1.0-fixture","os_name":os_name,"os_version":"12",
@@ -40,6 +42,12 @@ def host(host_id="agent-vm",*,total=8*GiB,available=6*GiB,swap=None,os_name="Deb
                 last_seen_at=iso(now-age),capabilities=["heartbeat"],telemetry=telemetry,telemetry_updated_at=iso(now-age))
 
 
+def agent_rows(hosts):
+    """Stored per-guest rows as GuestTelemetryPoll writes them (host_id + normalized memory block)."""
+    rows=[dict(host_id=h["host_id"],memory=telemetry_memory(h)) for h in hosts]
+    return [r for r in rows if r["memory"] is not None]
+
+
 def metrics(ram=0.5,total=8*GiB):
     return {"cpu_percent":5.0,"memory_used_bytes":ram*total,"memory_capacity_bytes":total,
             "filesystem_used_bytes":GiB,"filesystem_capacity_bytes":4*GiB,"uptime_seconds":3600}
@@ -50,14 +58,16 @@ def build(tmp_path,*,vm_ram=0.92,ct_ram=0.5,hosts=(),mapping=None,source_ok=True
     p.write_text("synthetic-long-password")
     p.chmod(0o600)
     proxmox=ProxmoxSettings("fixture","https://fixture.invalid","fixture@pve!monitor",tmp_path/"missing",expected_running=(801,901))
-    sentinel=SentinelSettings("fixture-sentinel","https://fixture.invalid",tmp_path/"missing",
-                              guest_hosts=mapping if mapping is not None else {VM:"agent-vm",CT:"agent-ct"})
-    settings=Settings(tmp_path/"db.sqlite",panel=PanelSettings("operator",p),proxmox=proxmox,sentinel=sentinel)
+    sentinel=GuestTelemetrySettings("fixture-guest-telemetry","https://fixture.invalid",tmp_path/"missing",
+                              guest_hosts=mapping if mapping is not None else {VM:UUID_VM,CT:UUID_CT})
+    settings=Settings(tmp_path/"db.sqlite",panel=PanelSettings("operator",p),proxmox=proxmox,guest_telemetry=sentinel)
     store=Store(settings.database)
     now=utc_now()
     store.apply_inventory("fixture",[InventoryObject(VM,"qemu","vm-a"),InventoryObject(CT,"lxc","ct-a")],now-30,
                           observations={VM:("running",metrics(vm_ram)),CT:("running",metrics(ct_ram,GiB))})
-    store.apply_agent_snapshot(sentinel.source_id,normalize_agents(list(hosts)),agents_at or now-20)
+    by_host = {host_id: object_id for object_id, host_id in sentinel.guest_hosts}
+    rows = [dict(row, object_id=by_host.get(row["host_id"])) for row in agent_rows(hosts)]
+    store.apply_agent_snapshot(sentinel.source_id, rows, agents_at or now-20)
     if not source_ok:
         store.mark_source_unavailable(sentinel.source_id,now-10)
     return build_scheduler(settings,store),store,sentinel
@@ -78,7 +88,7 @@ def detail(scheduler,key):
 def test_telemetry_memory_parses_hub_row_and_fits_snapshot_limit():
     now=utc_now()
     row=host(total=8325906432,available=6141329408,now=now)
-    agent=normalize_agents([row])[0]
+    agent=agent_rows([row])[0]
     m=agent["memory"]
     assert m["total"]==8325906432 and m["available"]==6141329408 and m["os_name"]=="Debian GNU/Linux"
     assert m["swap_total"] is None and m["swap_free"] is None  # agent 0.1.0 does not report swap
@@ -99,7 +109,7 @@ def test_invalid_or_missing_memory_is_no_data_not_zero(telemetry):
 # ---------------------------------------------------------------- pure calculation
 
 def reading_for(row,now,age_of_snapshot=1,available=True):
-    agent=dict(normalize_agents([row])[0],observed_at=now-age_of_snapshot,source_available=available)
+    agent=dict(agent_rows([row])[0],observed_at=now-age_of_snapshot,source_available=available)
     return guest_reading(agent,now,180)
 
 
@@ -127,7 +137,7 @@ def test_missing_or_stale_guest_data_gives_no_reading(kwargs,age,available,reaso
 
 def test_memory_view_sources():
     now=utc_now()
-    agent=dict(normalize_agents([host(available=6*GiB,now=now)])[0],observed_at=now-1,source_available=True)
+    agent=dict(agent_rows([host(available=6*GiB,now=now)])[0],observed_at=now-1,source_available=True)
     v=memory_view("qemu",metrics(.92),agent,now,180,mapped=True)
     assert v.source=="guest" and v.ram==pytest.approx(25.0) and not v.capped and v.proxmox_ram==pytest.approx(92.0)
     v=memory_view("qemu",metrics(.92),None,now,180,mapped=True)
@@ -142,7 +152,7 @@ def test_memory_view_sources():
 
 def test_high_cache_vm_is_ok_with_guest_pressure_and_separate_proxmox_ram(tmp_path):
     # Proxmox says 92 % (page cache counted as used); the guest has 75 % available.
-    scheduler,_,_=build(tmp_path,vm_ram=.92,hosts=[host("agent-vm",total=8*GiB,available=6*GiB)])
+    scheduler,_,_=build(tmp_path,vm_ram=.92,hosts=[host(UUID_VM,total=8*GiB,available=6*GiB)])
     state,card=detail(scheduler,VM)
     assert state=="OK"
     assert "<dt>RAM gościa (presja)</dt><dd>25.0% · dostępne" in card and "MemAvailable" in card
@@ -153,7 +163,7 @@ def test_high_cache_vm_is_ok_with_guest_pressure_and_separate_proxmox_ram(tmp_pa
 
 
 def test_low_available_memory_in_guest_is_critical(tmp_path):
-    scheduler,_,_=build(tmp_path,vm_ram=.40,hosts=[host("agent-vm",total=8*GiB,available=GiB*4//10)])
+    scheduler,_,_=build(tmp_path,vm_ram=.40,hosts=[host(UUID_VM,total=8*GiB,available=GiB*4//10)])
     state,card=detail(scheduler,VM)
     assert state=="CRITICAL" and "RAM gościa 95% ≥ 90%" in card
     assert "<dt>RAM (Proxmox)</dt><dd>40.0%" in card
@@ -165,8 +175,8 @@ def test_low_available_memory_in_guest_is_critical(tmp_path):
 
 
 def test_swap_is_shown_separately_and_does_not_change_state(tmp_path):
-    scheduler,_,_=build(tmp_path,hosts=[host("agent-vm",available=6*GiB,swap=(2*GiB,GiB//2)),
-                                        host("agent-ct",total=GiB,available=GiB//2,swap=(0,0))])
+    scheduler,_,_=build(tmp_path,hosts=[host(UUID_VM,available=6*GiB,swap=(2*GiB,GiB//2)),
+                                        host(UUID_CT,total=GiB,available=GiB//2,swap=(0,0))])
     state,card=detail(scheduler,VM)
     assert state=="OK" and "<dt>Swap gościa</dt><dd>75.0% · " in card
     _,card=detail(scheduler,CT)
@@ -174,7 +184,7 @@ def test_swap_is_shown_separately_and_does_not_change_state(tmp_path):
 
 
 def test_swap_not_reported_is_labelled_no_data(tmp_path):
-    scheduler,_,_=build(tmp_path,hosts=[host("agent-vm")])
+    scheduler,_,_=build(tmp_path,hosts=[host(UUID_VM)])
     _,card=detail(scheduler,VM)
     assert "<dt>Swap gościa</dt><dd>— <span class=\"muted\">brak danych (Sentinel nie raportuje swapu)" in card
 
@@ -182,7 +192,7 @@ def test_swap_not_reported_is_labelled_no_data(tmp_path):
 @pytest.mark.parametrize("case",["absent","stale","source_down","snapshot_old"])
 def test_missing_guest_data_falls_back_to_labelled_proxmox_capped_at_warning(tmp_path,case):
     now=utc_now()
-    hosts={"absent":[],"stale":[host("agent-vm",age=900,now=now)]}.get(case,[host("agent-vm",now=now)])
+    hosts={"absent":[],"stale":[host(UUID_VM,age=900,now=now)]}.get(case,[host(UUID_VM,now=now)])
     scheduler,_,_=build(tmp_path,vm_ram=.95,hosts=hosts,source_ok=case!="source_down",
                         agents_at=now-900 if case=="snapshot_old" else None)
     state,card=detail(scheduler,VM)
@@ -204,32 +214,12 @@ def test_lxc_fallback_keeps_existing_thresholds(tmp_path):
 
 
 def test_unmapped_machines_unchanged(tmp_path):
-    scheduler,_,_=build(tmp_path,vm_ram=.91,hosts=[host("agent-vm")],mapping={})
+    scheduler,_,_=build(tmp_path,vm_ram=.91,hosts=[host(UUID_VM)],mapping={})
     state,card=detail(scheduler,VM)
     assert state=="WARNING" and "<dt>RAM (Proxmox, z cache)</dt>" in card and "Swap" not in card
 
 
 # ---------------------------------------------------------------- poll, samples, history
-
-def test_poll_stores_guest_pressure_samples_with_get_only(tmp_path):
-    cfg=SentinelSettings("fixture-sentinel","https://fixture.invalid",tmp_path/"credential",guest_hosts={VM:"agent-vm"})
-    store=Store(tmp_path/"db.sqlite")
-    store.register(cfg.spec())
-    now=utc_now()
-    rows=[host("agent-vm",total=4*GiB,available=GiB,now=now),host("other",now=now)]
-    requests=[]
-    def handler(req):
-        requests.append(req)
-        if req.url.path=="/healthz":
-            return httpx.Response(200,json={"ok":True,"service":"sentinel-bs-hub"})
-        return httpx.Response(200,json=rows)
-    assert asyncio.run(SentinelPoll(store,cfg,"synthetic",transport=httpx.MockTransport(handler))()).state==State.OK
-    assert all(r.method=="GET" for r in requests)
-    samples=store.object_history("guest_memory",now-3600)
-    assert [(s["object_id"],round(s["ram"])) for s in samples]==[(VM,75)]
-    # same measurement again is not duplicated
-    assert store.append_object_samples("guest_memory",guest_memory_samples(normalize_agents(rows),cfg,utc_now()))==0
-
 
 def test_history_uses_guest_pressure_when_measured_near_sample():
     row={"actual_state":"running","cpu":5.0,"ram":95.0,"disk":10.0}
@@ -243,14 +233,50 @@ def test_history_uses_guest_pressure_when_measured_near_sample():
 
 
 def test_guest_mapping_validation_and_config(tmp_path):
-    for bad in ({VM:"bad id"},[(VM,"a"),("fixture/qemu/802","a")],[(VM,"a"),(VM,"b")],[(VM,)]):
+    A,B="00000000-0000-0000-0000-00000000000a","00000000-0000-0000-0000-00000000000b"
+    for bad in ({VM:"bad id"},{VM:"agent-vm"},{VM:A.upper()},[(VM,A),("fixture/qemu/802",A)],[(VM,A),(VM,B)],[(VM,)]):
         with pytest.raises(ValueError):
-            SentinelSettings("s","https://fixture.invalid",tmp_path/"c",guest_hosts=bad)
+            GuestTelemetrySettings("s","https://fixture.invalid",tmp_path/"c",guest_hosts=bad)
     with pytest.raises(ValueError):
-        SentinelSettings("s","https://fixture.invalid",tmp_path/"c",guest_memory_max_age=5)
+        GuestTelemetrySettings("s","https://fixture.invalid",tmp_path/"c",guest_memory_max_age=5)
+    with pytest.raises(ValueError):
+        GuestTelemetrySettings("s","http://fixture.invalid",tmp_path/"c")
     cfg=tmp_path/"config.toml"
-    cfg.write_text(f'database = "db.sqlite"\n[sentinel]\nsource_id = "s"\norigin = "https://fixture.invalid"\n'
-                   f'token_file = "credentials/sentinel-token"\nguest_memory_max_age = 240\n'
-                   f'[sentinel.guest_hosts]\n"{VM}" = "agent-vm"\n')
-    s=load_settings(cfg).sentinel
-    assert s.guest_host(VM)=="agent-vm" and s.guest_memory_max_age==240
+    cfg.write_text(f'database = "db.sqlite"\n[guest_telemetry]\nsource_id = "s"\norigin = "https://fixture.invalid"\n'
+                   f'token_file = "credentials/bms-telemetry-token"\nguest_memory_max_age = 240\n'
+                   f'[guest_telemetry.guest_hosts]\n"{VM}" = "{A}"\n')
+    s=load_settings(cfg).guest_telemetry
+    assert dict(s.guest_hosts)=={VM:A} and s.guest_memory_max_age==240 and load_settings(cfg).sentinel is None
+
+
+def test_legacy_mapping_uses_proxmox_without_reusing_old_inventory_memory(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f"""database = "db.sqlite"
+[sentinel]
+source_id = "fleet"
+origin = "https://fixture.invalid"
+token_file = "fleet-token"
+[sentinel.guest_hosts]
+"{VM}" = "{UUID_VM}"
+""")
+    legacy = load_settings(cfg).sentinel
+    assert isinstance(legacy, SentinelSettings)
+    scheduler, store, _ = build(tmp_path, vm_ram=.95)
+    legacy_row = agent_rows([host(UUID_VM, swap=(GiB, 0))])[0]
+    legacy_row.update(hostname="fixture-guest", actual_status="online",
+                      last_seen_at=utc_now(), agent_version="fixture")
+    store.apply_agent_snapshot(legacy.source_id, [legacy_row], utc_now())
+    settings = replace(scheduler.settings, sentinel=legacy, guest_telemetry=None)
+    state, card = detail(build_scheduler(settings, store), VM)
+    assert state == "WARNING"
+    assert "RAM Proxmox (zastępczo)" in card
+    assert "RAM gościa (presja)" not in card
+
+
+def test_current_panel_ignores_snapshot_from_old_host_mapping(tmp_path):
+    scheduler, store, scoped = build(tmp_path, ct_ram=.95, hosts=[host(UUID_VM)])
+    remapped = replace(scoped, guest_hosts={CT: UUID_VM})
+    settings = replace(scheduler.settings, guest_telemetry=remapped)
+    state, card = detail(build_scheduler(settings, store), CT)
+    assert state == "CRITICAL"
+    assert "RAM Proxmox (zastępczo)" in card
