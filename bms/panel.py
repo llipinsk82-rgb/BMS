@@ -422,9 +422,13 @@ def meter(label,value,cached=False):
 def guest_agents(scheduler):
     """{object_id: stored agent row or None} for guests mapped to a Sentinel host in the configuration."""
     cfg=scheduler.settings.guest_telemetry
-    if not cfg or not cfg.guest_hosts:return {}
-    by_host={a["host_id"]:a for a in scheduler.store.agents(cfg.source_id)}
-    return {object_id:by_host.get(host_id) for object_id,host_id in cfg.guest_hosts}
+    if not cfg:
+        legacy = scheduler.settings.sentinel
+        return dict.fromkeys(object_id for object_id, _ in legacy.guest_hosts) if legacy else {}
+    if not cfg.guest_hosts:
+        return {}
+    by_mapping = {(a.get("object_id"), a["host_id"]): a for a in scheduler.store.agents(cfg.source_id)}
+    return {object_id: by_mapping.get((object_id, host_id)) for object_id, host_id in cfg.guest_hosts}
 
 
 def ram_view(r):

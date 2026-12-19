@@ -37,7 +37,10 @@ class GuestTelemetrySettings:
     def __post_init__(self):
         validate_id(self.source_id)
         p = urlsplit(self.origin)
-        if p.scheme != "https" or not p.hostname or p.username or p.password or p.path not in ("", "/") or p.query or p.fragment:
+        if (p.scheme != "https" or not p.hostname or p.username is not None
+                or p.path not in ("", "/") or p.query or p.fragment
+                or any(c.isspace() or c in "\\?#" for c in self.origin)
+                or p.port == 0):
             raise ValueError("guest telemetry origin must be bare HTTPS")
         if not isinstance(self.token_file, Path) or (self.ca_file is not None and not isinstance(self.ca_file, Path)):
             raise ValueError("invalid source credential or CA path")
@@ -102,14 +105,16 @@ class GuestTelemetryPoll:
     async def __call__(self):
         cfg = self.settings
         try:
-            context = ssl.create_default_context(cafile=str(cfg.ca_file) if cfg.ca_file else None)
-            context.check_hostname = True
-            context.verify_mode = ssl.CERT_REQUIRED
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            if cfg.ca_file is None:
+                context.load_default_certs()
+            else:
+                context.load_verify_locations(cafile=str(cfg.ca_file))
             rows, missing, malformed, errors, unauthorized = [], 0, 0, 0, False
             async with httpx.AsyncClient(base_url=cfg.origin.rstrip("/"), verify=context, trust_env=False,
                                          follow_redirects=False, timeout=cfg.timeout, transport=self.transport,
                                          headers={"Authorization": "Bearer " + self.token}) as client:
-                for _, host_id in cfg.guest_hosts:
+                for object_id, host_id in cfg.guest_hosts:
                     try:
                         status, body = await self._get(client, host_id)
                         if status in (401, 403):
@@ -124,7 +129,7 @@ class GuestTelemetryPoll:
                             if memory is None:
                                 missing += 1
                             else:
-                                rows.append(dict(host_id=host_id, memory=memory))
+                                rows.append(dict(host_id=host_id, object_id=object_id, memory=memory))
                     except (ValueError, httpx.HTTPStatusError, httpx.DecodingError):
                         malformed += 1
             now = utc_now()

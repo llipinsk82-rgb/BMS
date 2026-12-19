@@ -129,6 +129,15 @@ class Settings:
     known_gaps: tuple[KnownGap, ...] = ()
 
     def __post_init__(self):
+        if self.guest_telemetry is not None:
+            guest = self.guest_telemetry
+            if (self.sentinel is not None and
+                    (guest.source_id == self.sentinel.source_id or guest.token_file == self.sentinel.token_file)):
+                raise ValueError("guest telemetry requires its own source ID and credential file")
+            if self.proxmox is not None and guest.source_id in (
+                self.proxmox.source_id, self.proxmox.source_id + "/backups"
+            ):
+                raise ValueError("guest telemetry requires its own source ID")
         if type(self.concurrency) is not int or not 1 <= self.concurrency <= 16:
             raise ValueError("concurrency must be an integer between 1 and 16")
         for name, low, high in (("scheduler_tick", .05, 10), ("health_max_age", 1, 300), ("retention_interval", 1, 86400)):

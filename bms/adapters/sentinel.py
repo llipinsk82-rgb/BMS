@@ -24,6 +24,9 @@ class SentinelSettings:
     heartbeat_max_age: float = 180
     expected_online: tuple[str, ...] = ()
     expected_offline: tuple[str, ...] = ()
+    # Accepted during migration so an older config can still use Proxmox fallback.
+    guest_hosts: tuple[tuple[str, str], ...] = ()
+    guest_memory_max_age: float = 180
 
     def __post_init__(self):
         validate_id(self.source_id)
@@ -43,6 +46,21 @@ class SentinelSettings:
             object.__setattr__(self,name,tuple(ids))
         if set(self.expected_online)&set(self.expected_offline):
             raise ValueError("conflicting agent policy")
+        pairs = self.guest_hosts
+        if isinstance(pairs, dict):
+            pairs = tuple(pairs.items())
+        if not isinstance(pairs, (list, tuple)) or len(pairs) > 1000:
+            raise ValueError("invalid legacy guest mapping")
+        for pair in pairs:
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ValueError("invalid legacy guest mapping")
+            validate_id(pair[0])
+            validate_id(pair[1])
+        if len({key for key, _ in pairs}) != len(pairs) or len({host for _, host in pairs}) != len(pairs):
+            raise ValueError("duplicate legacy guest mapping")
+        object.__setattr__(self, "guest_hosts", tuple((key, host) for key, host in pairs))
+        if type(self.guest_memory_max_age) not in (int, float) or not 30 <= self.guest_memory_max_age <= 3600:
+            raise ValueError("invalid guest memory max age")
         self.spec()
 
     def spec(self):
@@ -124,6 +142,10 @@ class SentinelPoll:
     async def __call__(self):
         cfg=self.settings
         hub_ok=False
+        if self.token.lower().startswith("bms_"):
+            now = utc_now()
+            self.store.mark_source_unavailable(cfg.source_id, now)
+            return Observation(State.UNKNOWN, "source_credentials_unavailable", observed_at=now)
         try:
             context=ssl.create_default_context(cafile=str(cfg.ca_file) if cfg.ca_file else None)
             async with httpx.AsyncClient(base_url=cfg.origin.rstrip("/"),verify=context,trust_env=False,
@@ -145,4 +167,3 @@ class SentinelPoll:
             self.store.mark_source_unavailable(cfg.source_id,now)
             # An inaccessible inventory endpoint does not prove a Hub outage.
             return Observation(State.UNKNOWN,"sentinel_inventory_unavailable" if hub_ok else "sentinel_source_unavailable",observed_at=now)
-

@@ -167,8 +167,10 @@ Keys: `source_id`, `origin` (HTTPS), `token_file`, optional `ca_file`,
 health endpoint. A Hub outage makes agent rows UNKNOWN/STALE; it never affects
 service checks or Proxmox data.
 
-`[sentinel]` is fleet health only (agent online/heartbeat). It no longer carries
-guest memory.
+`[sentinel]` monitors fleet health (agent online/heartbeat) through `/healthz`
+and an independently authorized fleet inventory endpoint at `/api/hosts`.
+Keep it disabled wherever that inventory contract is unavailable. The guest RAM
+source works independently of the fleet configuration.
 
 ### 4.5a Guest RAM telemetry (`[guest_telemetry]`, optional)
 
@@ -185,8 +187,11 @@ is explicit and 1:1; BMS never matches guests to agents by name.
 - Credential: dedicated opaque bearer `bms_` + 43 base64url characters, scope
   `bms:telemetry:read`, file mode 0600, outside Git. Another format is refused
   before any request. It is sent only to the route above and never logged or stored.
-- Transport: certificate chain and hostname are always verified; redirects are not
-  followed (a 3xx is an error); environment proxies are ignored; response ≤ 4 KiB.
+- Use a distinct source ID and a separate credential file. The fleet client
+  rejects a scoped `bms_` bearer before connecting.
+- Transport verifies the certificate chain and hostname against the system trust
+  store or the configured CA file. The client rejects redirects, ignores
+  environment proxies and limits the response to 4 KiB.
 - Response: four flat fields — `memory_total_bytes`, `memory_available_bytes`,
   `os_name`, `telemetry_updated_at` (null = no data, never 0). The endpoint has no
   swap, so "Swap gościa" shows no data. An offline host returns its last stored
@@ -208,8 +213,10 @@ guest_memory_max_age = 180
 "example-env/qemu/101" = "00000000-0000-0000-0000-000000000000"
 ```
 
-Migration: `guest_hosts` and `guest_memory_max_age` are no longer valid under
-`[sentinel]` (the feature was never enabled in production). No schema change.
+For migration, move `guest_hosts` and `guest_memory_max_age` from `[sentinel]`
+to `[guest_telemetry]`. Legacy mappings retain the labelled Proxmox fallback
+until the scoped source is configured. Existing database schema and history
+are compatible.
 
 ### 4.6 Notifications (optional)
 

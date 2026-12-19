@@ -1,5 +1,6 @@
 """Guest memory from Sentinel telemetry: pressure = 100*(1 - MemAvailable/MemTotal), swap shown separately,
 Proxmox RAM kept as its own metric, Proxmox fallback labelled and never confirmed guest pressure."""
+from dataclasses import replace
 from datetime import datetime, timezone
 import re
 
@@ -8,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from bms.adapters.guest_telemetry import GuestTelemetryPoll, GuestTelemetrySettings, guest_memory_samples
+from bms.adapters.sentinel import SentinelSettings
 from bms.config import ProxmoxSettings, Settings, load_settings
 from bms.guest_memory import guest_reading, memory_view, telemetry_memory
 from bms.inventory import InventoryObject
@@ -63,7 +65,9 @@ def build(tmp_path,*,vm_ram=0.92,ct_ram=0.5,hosts=(),mapping=None,source_ok=True
     now=utc_now()
     store.apply_inventory("fixture",[InventoryObject(VM,"qemu","vm-a"),InventoryObject(CT,"lxc","ct-a")],now-30,
                           observations={VM:("running",metrics(vm_ram)),CT:("running",metrics(ct_ram,GiB))})
-    store.apply_agent_snapshot(sentinel.source_id,agent_rows(hosts),agents_at or now-20)
+    by_host = {host_id: object_id for object_id, host_id in sentinel.guest_hosts}
+    rows = [dict(row, object_id=by_host.get(row["host_id"])) for row in agent_rows(hosts)]
+    store.apply_agent_snapshot(sentinel.source_id, rows, agents_at or now-20)
     if not source_ok:
         store.mark_source_unavailable(sentinel.source_id,now-10)
     return build_scheduler(settings,store),store,sentinel
@@ -243,3 +247,36 @@ def test_guest_mapping_validation_and_config(tmp_path):
                    f'[guest_telemetry.guest_hosts]\n"{VM}" = "{A}"\n')
     s=load_settings(cfg).guest_telemetry
     assert dict(s.guest_hosts)=={VM:A} and s.guest_memory_max_age==240 and load_settings(cfg).sentinel is None
+
+
+def test_legacy_mapping_uses_proxmox_without_reusing_old_inventory_memory(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f"""database = "db.sqlite"
+[sentinel]
+source_id = "fleet"
+origin = "https://fixture.invalid"
+token_file = "fleet-token"
+[sentinel.guest_hosts]
+"{VM}" = "{UUID_VM}"
+""")
+    legacy = load_settings(cfg).sentinel
+    assert isinstance(legacy, SentinelSettings)
+    scheduler, store, _ = build(tmp_path, vm_ram=.95)
+    legacy_row = agent_rows([host(UUID_VM, swap=(GiB, 0))])[0]
+    legacy_row.update(hostname="fixture-guest", actual_status="online",
+                      last_seen_at=utc_now(), agent_version="fixture")
+    store.apply_agent_snapshot(legacy.source_id, [legacy_row], utc_now())
+    settings = replace(scheduler.settings, sentinel=legacy, guest_telemetry=None)
+    state, card = detail(build_scheduler(settings, store), VM)
+    assert state == "WARNING"
+    assert "RAM Proxmox (zastępczo)" in card
+    assert "RAM gościa (presja)" not in card
+
+
+def test_current_panel_ignores_snapshot_from_old_host_mapping(tmp_path):
+    scheduler, store, scoped = build(tmp_path, ct_ram=.95, hosts=[host(UUID_VM)])
+    remapped = replace(scoped, guest_hosts={CT: UUID_VM})
+    settings = replace(scheduler.settings, guest_telemetry=remapped)
+    state, card = detail(build_scheduler(settings, store), CT)
+    assert state == "CRITICAL"
+    assert "RAM Proxmox (zastępczo)" in card

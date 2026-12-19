@@ -225,7 +225,6 @@ def test_bearer_never_reaches_logs_or_stored_data(tmp_path,caplog):
 
 def test_fleet_health_poll_no_longer_carries_guest_memory_and_ignores_telemetry_route(tmp_path):
     cfg=SentinelSettings("fixture-sentinel","https://fixture.invalid",tmp_path/"credential")
-    assert not hasattr(cfg,"guest_hosts")
     store=Store(tmp_path/"db.sqlite"); store.register(cfg.spec())
     paths=[]
     def handler(req):
@@ -241,8 +240,19 @@ def test_fleet_health_poll_no_longer_carries_guest_memory_and_ignores_telemetry_
 
 def test_scheduler_registers_separate_check_and_missing_credential_is_unknown(tmp_path):
     cfg=GuestTelemetrySettings("fixture-guest-telemetry","https://fixture.invalid",tmp_path/"missing",guest_hosts=((VM,U1),))
-    sentinel=SentinelSettings("fixture-sentinel","https://fixture.invalid",tmp_path/"missing")
+    sentinel=SentinelSettings("fixture-sentinel","https://fixture.invalid",tmp_path/"missing-fleet")
     scheduler=build_scheduler(Settings(tmp_path/"db.sqlite",sentinel=sentinel,guest_telemetry=cfg),Store(tmp_path/"db.sqlite"))
     assert {"fixture-sentinel","fixture-guest-telemetry"}<=set(scheduler.checks)
     obs=asyncio.run(scheduler.checks["fixture-guest-telemetry"][1]())
     assert obs.state==State.UNKNOWN and obs.reason=="source_credentials_unavailable"
+
+
+def test_fleet_health_refuses_scoped_credential(tmp_path):
+    cfg = SentinelSettings("fixture-sentinel", "https://fixture.invalid", tmp_path / "fleet")
+    store = Store(tmp_path / "db.sqlite")
+
+    def unexpected_request(request):
+        pytest.fail("Fleet source tried to send the scoped credential")
+
+    poll = SentinelPoll(store, cfg, TOKEN, transport=httpx.MockTransport(unexpected_request))
+    assert run(poll).reason == "source_credentials_unavailable"
