@@ -7,6 +7,7 @@ from .models import validate_id, CheckSpec
 from .services import ServiceSettings
 from .incidents import IncidentPolicy
 from .adapters.sentinel import SentinelSettings
+from .adapters.guest_telemetry import GuestTelemetrySettings
 from .delivery import TelegramSettings, WatchdogSettings
 from .panel import PanelSettings
 from .automation import ExternalVzdump
@@ -121,6 +122,7 @@ class Settings:
     services: tuple[ServiceSettings, ...] = ()
     incidents: tuple[IncidentPolicy, ...] = ()
     sentinel: SentinelSettings | None = None
+    guest_telemetry: GuestTelemetrySettings | None = None
     telegram: TelegramSettings | None = None
     watchdog: WatchdogSettings | None = None
     panel: PanelSettings | None = None
@@ -202,6 +204,16 @@ def load_settings(path: Path) -> Settings:
                     raise ValueError("invalid Sentinel file path")
                 source[key]=path.parent/Path(source[key])
         data["sentinel"]=SentinelSettings(**source)
+    if "guest_telemetry" in data:
+        source=data["guest_telemetry"]
+        if not isinstance(source,dict) or set(source)-set(GuestTelemetrySettings.__dataclass_fields__):
+            raise ValueError("invalid guest telemetry configuration")
+        for key in ("token_file","ca_file"):
+            if key in source:
+                if not isinstance(source[key],str) or not source[key].strip():
+                    raise ValueError("invalid guest telemetry file path")
+                source[key]=path.parent/Path(source[key])
+        data["guest_telemetry"]=GuestTelemetrySettings(**source)
     for section,kind,paths in (("telegram",TelegramSettings,("token_file","chat_id_file")),("watchdog",WatchdogSettings,("ping_id_file",))):
         if section in data:
             row=data[section]
