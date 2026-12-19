@@ -373,6 +373,26 @@ class Store:
                 last_success=excluded.last_success,available=1""",(source_id,observed_at,observed_at))
         return True
 
+    def append_object_samples(self, section: str, rows) -> int:
+        """Append (object_id, observed_at, ram %) samples; an identical (object, time) sample is skipped.
+        Used for guest memory pressure from Sentinel (section 'guest_memory'); no schema change."""
+        from .inventory import validate_timestamp
+        validate_id(section)
+        data = []
+        for object_id, observed_at, ram, *_ in rows:
+            validate_id(object_id)
+            validate_timestamp(observed_at)
+            if type(ram) not in (int, float) or not 0 <= ram <= 100:
+                raise ValueError("invalid sample value")
+            data.append((section, object_id, observed_at, float(ram)))
+        with self.connection() as db:
+            before = db.total_changes
+            for row in data:
+                db.execute("""INSERT INTO object_samples(section,object_id,observed_at,ram)
+                    SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM object_samples
+                    WHERE section=?1 AND object_id=?2 AND observed_at=?3)""", row)
+            return db.total_changes - before
+
     def agents(self,source_id):
         with self.connection() as db:
             rows=db.execute("""SELECT a.payload,a.observed_at,s.available FROM agent_snapshot a

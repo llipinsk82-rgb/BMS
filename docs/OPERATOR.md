@@ -167,6 +167,27 @@ Keys: `source_id`, `origin` (HTTPS), `token_file`, optional `ca_file`,
 health endpoint. A Hub outage makes agent rows UNKNOWN/STALE; it never affects
 service checks or Proxmox data.
 
+Guest memory (optional): `guest_hosts` maps a Proxmox object id to the Sentinel
+`host_id` running inside that guest, and `guest_memory_max_age` (30–3600 s,
+default 180) is the maximum age of a guest measurement. The mapping is explicit;
+BMS never matches guests to agents by name.
+
+```toml
+[sentinel]
+# ...
+guest_memory_max_age = 180
+[sentinel.guest_hosts]
+"example-env/qemu/101" = "00000000-0000-0000-0000-000000000000"
+```
+
+BMS reads, from the same `/api/hosts` response (GET only), each host's
+`telemetry.memory_total_bytes` (MemTotal), `telemetry.memory_available_bytes`
+(MemAvailable), `telemetry.os_name` and `telemetry_updated_at`. Swap is read from
+`telemetry.swap_total_bytes` / `telemetry.swap_free_bytes` (SwapTotal / SwapFree)
+when the agent reports them. Sentinel agent 0.1.0 does not report swap, so the
+panel shows "brak danych" for swap until the agent does; the field names are the
+proposed contract for that agent change. See §8 for how the values are used.
+
 ### 4.6 Notifications (optional)
 
 - `[telegram]`: `token_file`, `chat_id_file`, `interval` (1–60 s), `timeout`,
@@ -359,6 +380,21 @@ Panel v0.3 layout (server-rendered HTML/CSS and inline SVG, no JavaScript):
   is labelled "RAM (Proxmox, z cache)" / "RAM*" and on its own gives at most
   WARNING, never CRITICAL. LXC and node RAM exclude the cache and use the full
   thresholds.
+- Guest memory (when `[sentinel] guest_hosts` maps the guest): for a Linux
+  guest with a fresh Sentinel measurement (telemetry and Hub snapshot both
+  younger than `guest_memory_max_age`), RAM state uses the memory pressure
+  indicator `100 * (1 - MemAvailable / MemTotal)` with the full 80/90 %
+  thresholds, so reclaimable page cache is not pressure but low MemAvailable can
+  be CRITICAL. Details show three separate rows: "RAM gościa (presja)", "Swap
+  gościa" (display only, never changes the state; "brak swapu w gościu" when
+  SwapTotal is 0) and "RAM (Proxmox)" (informational). When the guest data is
+  missing, stale, not from Linux or the Hub is unavailable, the Proxmox value is
+  shown as "RAM Proxmox (zastępczo)" with the reason and the note that it is not
+  confirmed guest memory pressure; for a VM it stays capped at WARNING. The 24 h
+  strip judges each stored sample with the guest pressure measured within
+  `guest_memory_max_age` before it (`object_samples` section `guest_memory`, no
+  schema change), else with the capped Proxmox value. RAM thresholds affect the
+  panel state only; they do not open incidents or send Telegram alerts.
 - Trend cards state the real length of the stored history ("od 18 min",
   "od 3 godz.", "od 24 h"); under 1 h they say "Za mało danych", and the part of
   the 24 h axis before the first reading is shaded as having no data.
