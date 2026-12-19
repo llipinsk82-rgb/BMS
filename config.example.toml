@@ -59,6 +59,9 @@ retention_interval = 3600.0
 # token_file = "credentials/sentinel-token"
 # expected_online = []
 # expected_offline = []
+# guest_memory_max_age = 180
+# [sentinel.guest_hosts]          # Proxmox object id -> Sentinel host_id inside that guest
+# "example-env/qemu/101" = "00000000-0000-0000-0000-000000000000"
 
 # [telegram]
 # token_file = "credentials/telegram-token"

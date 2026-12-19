@@ -21,6 +21,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse, Response
 from .models import State, utc_now, validate_id
 from .inventory import machine_state, usage, usage_state, usage_level, ram_includes_cache, USAGE_WARNING, USAGE_CRITICAL
+from .guest_memory import memory_view
 from .adapters.sentinel import assess_agent
 
 SECTIONS=(("dashboard","Pulpit"),("machines","Maszyny"),("backups","Kopie zapasowe"),
@@ -415,10 +416,25 @@ def meter(label,value,cached=False):
 
 # ---------------------------------------------------------------- data
 
+def guest_agents(scheduler):
+    """{object_id: stored agent row or None} for guests mapped to a Sentinel host in the configuration."""
+    cfg=scheduler.settings.sentinel
+    if not cfg or not cfg.guest_hosts:return {}
+    by_host={a["host_id"]:a for a in scheduler.store.agents(cfg.source_id)}
+    return {object_id:by_host.get(host_id) for object_id,host_id in cfg.guest_hosts}
+
+
+def ram_view(r):
+    """MemoryView of a get_machines row (rows built elsewhere fall back to the Proxmox value)."""
+    return r.get("memory") or memory_view(r["kind"],r["display_metrics"])
+
+
 def get_machines(scheduler,now):
     source=scheduler.settings.proxmox
     if not source: return []
     result=[]
+    guests=guest_agents(scheduler)
+    max_age=scheduler.settings.sentinel.guest_memory_max_age if scheduler.settings.sentinel else 180
     for row in scheduler.store.inventory(source.source_id):
         configured=source.configured_policy(row["kind"],row["object_id"])
         expected=configured or row["expected_state"]
@@ -430,14 +446,18 @@ def get_machines(scheduler,now):
         else:
             actual=row["actual_state"]
             st,why=(State.OK,"expected_state") if actual in ("online","available") else (State.UNKNOWN,"policy_pending")
+        shown=row["metrics"] if fresh else {}
+        # RAM: fresh guest measurement (Sentinel MemAvailable) when mapped, else Proxmox, labelled as fallback.
+        memory=memory_view(row["kind"],shown,guests.get(row["object_id"]),now,max_age,mapped=row["object_id"] in guests)
         if fresh:
             # Resource thresholds: WARNING from 80 %, CRITICAL from 90 %. They never hide a CRITICAL
             # policy result and never turn missing data or an intended state into a problem-free one.
-            level=usage_level(*usage(row["metrics"]),ram_cached=ram_includes_cache(row["kind"]))
+            cpu,_,disk=usage(row["metrics"])
+            level=usage_level(cpu,memory.ram,disk,ram_cached=memory.capped)
             if level in (State.WARNING,State.CRITICAL) and (st==State.OK or (level==State.CRITICAL and st!=State.CRITICAL)):
                 st,why=level,"usage_critical" if level==State.CRITICAL else "usage_high"
         result.append(dict(row,expected_state=expected,policy_source="config" if configured else "panel",
-                           display_state=st,display_reason=why,display_metrics=row["metrics"] if fresh else {}))
+                           display_state=st,display_reason=why,display_metrics=shown,memory=memory))
     return result
 
 
@@ -522,25 +542,63 @@ class Item:
     strip: str = ""
     object_id: str | None = None
     ram_cached: bool = False
+    ram_fallback: bool = False   # mapped guest without a fresh Sentinel reading: Proxmox RAM shown instead
     values: tuple = (None,None,None)  # cpu, ram, disk percent for the machine table
     storage: bool = False
 
 
-def usage_note(cpu,ram,disk,storage=False,ram_cached=False):
+def usage_note(cpu,ram,disk,storage=False,ram_cached=False,ram_label=None):
     """Worst resource at or above the warning threshold, as one short line."""
-    names=(("Zajęte",disk,False),) if storage else (("CPU",cpu,False),("RAM z cache" if ram_cached else "RAM",ram,ram_cached),("Dysk",disk,False))
+    ram_label=ram_label or ("RAM z cache" if ram_cached else "RAM")
+    names=(("Zajęte",disk,False),) if storage else (("CPU",cpu,False),(ram_label,ram,ram_cached),("Dysk",disk,False))
     hits=[(capped(value,cached)=="CRITICAL",value,label) for label,value,cached in names if value is not None and value>=USAGE_WARNING]
     if not hits:return None
     crit,value,label=max(hits)
     return f"{label} {value:.0f}% ≥ {USAGE_CRITICAL if crit else USAGE_WARNING:.0f}%"
 
 
+GUEST_MEMORY_REASONS={"guest_memory_stale":"dane z gościa są nieaktualne",
+    "guest_memory_missing":"Sentinel nie przekazuje pamięci tego gościa",
+    "guest_memory_not_linux":"gość nie jest systemem Linux",
+    "guest_memory_source_unavailable":"źródło Sentinel jest niedostępne"}
+
+
+def ram_details(mv,m,kind):
+    """Detail rows for RAM: guest pressure, swap and the Proxmox figure, each labelled by source."""
+    proxmox=e(f'{percent(m.get("memory_used_bytes"),m.get("memory_capacity_bytes"))} · {size(m.get("memory_used_bytes"))} z {size(m.get("memory_capacity_bytes"))}')
+    with_cache=ram_includes_cache(kind)
+    if mv.source=="proxmox":
+        return [("RAM (Proxmox, z cache)" if mv.capped else "RAM",proxmox
+                 +(' <span class="muted">— obejmuje cache gościa; brak odczytu z gościa przez token tylko do odczytu, '
+                   'więc sam RAM daje najwyżej stan obserwacji</span>' if mv.capped else ""))]
+    if mv.source=="guest":
+        g=mv.guest
+        if g.swap_total is None:
+            swap='— <span class="muted">brak danych (Sentinel nie raportuje swapu)</span>'
+        elif g.swap_total==0:
+            swap='<span class="muted">brak swapu w gościu</span>'
+        else:
+            swap=e(f'{g.swap:.1f}% · {size(g.swap_total-g.swap_free)} z {size(g.swap_total)}')
+        return [("RAM gościa (presja)",e(f'{g.pressure:.1f}% · dostępne {size(g.available)} z {size(g.total)}')
+                 +f' <span class="muted">— Sentinel, 100·(1 − MemAvailable/MemTotal), pomiar {e(when(g.measured_at))}</span>'),
+                ("Swap gościa",swap),
+                ("RAM (Proxmox)",proxmox+(' <span class="muted">— obejmuje cache gościa; tylko informacyjnie, nie wpływa na stan</span>'
+                                          if with_cache else ' <span class="muted">— tylko informacyjnie</span>'))]
+    why=GUEST_MEMORY_REASONS.get(mv.guest_reason,"brak świeżych danych z gościa")
+    return [("RAM Proxmox (zastępczo)",proxmox
+             +f' <span class="muted">— {e(why)}; to nie jest potwierdzona presja pamięci gościa'
+             +(' (obejmuje cache gościa, więc najwyżej stan obserwacji)' if mv.capped else '')+'</span>'),
+            ("RAM gościa",f'— <span class="muted">{e(why)}</span>'),
+            ("Swap gościa",'— <span class="muted">brak danych</span>')]
+
+
 def machine_items(machines,csrf):
     items=[]
     for r in machines:
-        cpu,ram,disk=usage(r["display_metrics"])
+        cpu,_,disk=usage(r["display_metrics"])
         m=r["display_metrics"]
-        cached=ram_includes_cache(r["kind"])
+        mv=ram_view(r)
+        ram,cached=mv.ram,mv.capped
         guest=r["kind"] in ("qemu","lxc")
         storage=r["kind"]=="storage"
         details=[("Stan",state(r["display_state"])),("Powód",reason(r["display_reason"])),
@@ -549,9 +607,7 @@ def machine_items(machines,csrf):
             source="konfiguracja" if r["policy_source"]=="config" else "panel"
             details.append(("Oczekiwany stan",f'{e(LABELS[r["expected_state"]])} <span class="muted">({source})</span>'))
         details+=[("CPU",e(f"{cpu:.1f}%" if cpu is not None else "—")),
-                  ("RAM (Proxmox, z cache)" if cached else "RAM",e(f'{percent(m.get("memory_used_bytes"),m.get("memory_capacity_bytes"))} · {size(m.get("memory_used_bytes"))} z {size(m.get("memory_capacity_bytes"))}')
-                   +(' <span class="muted">— obejmuje cache gościa; brak odczytu z gościa przez token tylko do odczytu, '
-                     'więc sam RAM daje najwyżej stan obserwacji</span>' if cached else "")),
+                  *ram_details(mv,m,r["kind"]),
                   ("Dysk" if guest or r["kind"]=="node" else "Storage",
                    e(f'{percent(m.get("filesystem_used_bytes"),m.get("filesystem_capacity_bytes"))} · {size(m.get("filesystem_used_bytes"))} z {size(m.get("filesystem_capacity_bytes"))}')),
                   ("Progi",e(f"obserwacja od {USAGE_WARNING:.0f}%, krytyczny od {USAGE_CRITICAL:.0f}%")),
@@ -565,10 +621,11 @@ def machine_items(machines,csrf):
                   f'<input type="hidden" name="object_id" value="{e(r["object_id"])}">'
                   f'<select name="expected_state" aria-label="Oczekiwany stan">{options}</select><button>Zapisz politykę</button></form>')
         metrics=[meter("Zajęte",disk)] if storage else [meter("CPU",cpu),meter("RAM",ram,cached),meter("Dysk",disk)]
-        note=usage_note(cpu,ram,disk,storage,cached) if r["display_reason"] in ("usage_high","usage_critical") else None
+        note=usage_note(cpu,ram,disk,storage,cached,mv.label) if r["display_reason"] in ("usage_high","usage_critical") else None
         items.append(Item("machines",r["object_id"],r["name"],KINDS.get(r["kind"],r["kind"]),str(r["display_state"]),
                           r["display_reason"],r["observed_at"],details,metrics,form,note=note,
-                          object_id=r["object_id"],ram_cached=cached and ram is not None,values=(cpu,ram,disk),storage=storage))
+                          object_id=r["object_id"],ram_cached=cached and ram is not None,values=(cpu,ram,disk),storage=storage,
+                          ram_fallback=mv.source=="proxmox_fallback" and ram is not None))
     return items
 
 
@@ -694,15 +751,20 @@ def strip(states,label,now,small=False):
             f'<span class="bars">{"".join(bars)}</span><span class="sc" aria-hidden="true">24 H</span></span>')
 
 
-def judged_machine_sample(row,kind,expected):
-    """State of one stored machine sample, judged with today's policy and thresholds."""
+def judged_machine_sample(row,kind,expected,guest_ram=None):
+    """State of one stored machine sample, judged with today's policy and thresholds.
+    guest_ram: guest memory pressure measured (Sentinel) close to this sample; it replaces the Proxmox RAM."""
     actual=row["actual_state"]
     if kind in ("qemu","lxc"):
         st,_=machine_state(actual,expected,True) if expected in ("pending","running","stopped","any") else (State.UNKNOWN,"")
     else:
         st=State.OK if actual in ("online","available") else State.UNKNOWN
-    # Stored VM RAM is always Proxmox's value (guest cache included): capped at WARNING like the live view.
-    level=usage_level(row["cpu"],row["ram"],row["disk"],ram_cached=ram_includes_cache(kind))
+    # Stored machine RAM is Proxmox's value (for a VM: guest cache included) -> capped at WARNING like the
+    # live view, unless a fresh guest measurement exists for that moment.
+    if guest_ram is not None:
+        level=usage_level(row["cpu"],guest_ram,row["disk"])
+    else:
+        level=usage_level(row["cpu"],row["ram"],row["disk"],ram_cached=ram_includes_cache(kind))
     if level in (State.WARNING,State.CRITICAL) and (st==State.OK or level==State.CRITICAL):
         return level
     return st
@@ -712,17 +774,30 @@ def severity_rank(value):
     return -severity(value)
 
 
-def machine_history(store,machines,now):
+def machine_history(store,machines,now,max_age=180):
     """{object_id: [(observed_at,state)]} for the last 24 h."""
     if not machines:return {}
     meta={r["object_id"]:(r["kind"],r["expected_state"]) for r in machines}
     out={}
     source=machines[0]["source_id"]
+    guest={}
+    for g in store.object_history("guest_memory",now-DAY-max_age):
+        guest.setdefault(g["object_id"],[]).append((g["observed_at"],g["ram"]))
     for row in store.object_history("machines",now-DAY):
         if row["object_id"] in meta and row["object_id"].startswith(source+"/"):
             kind,expected=meta[row["object_id"]]
-            out.setdefault(row["object_id"],[]).append((row["observed_at"],judged_machine_sample(row,kind,expected)))
+            pressure=nearest_guest(guest.get(row["object_id"]),row["observed_at"],max_age)
+            out.setdefault(row["object_id"],[]).append((row["observed_at"],judged_machine_sample(row,kind,expected,pressure)))
     return out
+
+
+def nearest_guest(samples,at,max_age):
+    """Latest guest pressure measured at most max_age before `at` (samples sorted by time), else None."""
+    best=None
+    for observed,value in samples or ():
+        if observed>at:break
+        if at-observed<max_age:best=value
+    return best
 
 
 def section_history(scheduler,section,machines_hist,now):
@@ -895,9 +970,12 @@ def machine_table(items,selected):
           '<th scope="col">Historia 24 h</th></tr></thead>')
     body="".join(machine_row(i,selected) for i in items)
     cached=any(i.ram_cached for i in items)
+    fallback=any(i.ram_fallback for i in items)
     return (f'<section class="card" aria-label="Lista maszyn"><table class="mtab"><caption class="sr">Maszyny: stan, zajęcie zasobów i historia 24 h</caption>'
             f'{head}<tbody>{body}</tbody></table></section>'
-            +('<p class="note">* RAM VM z Proxmox obejmuje cache gościa; sam RAM daje najwyżej stan obserwacji.</p>' if cached else ""))
+            +('<p class="note">* RAM VM z Proxmox obejmuje cache gościa; sam RAM daje najwyżej stan obserwacji.</p>' if cached else "")
+            +('<p class="note">Gdy brak świeżego pomiaru z gościa (Sentinel), kolumna RAM pokazuje wartość Proxmox zastępczo — '
+              'nie jest to potwierdzona presja pamięci gościa.</p>' if fallback else ""))
 
 
 def machine_detail(item,now):
@@ -982,22 +1060,30 @@ def watch_cards(items,machines_by_id,store,now,covered=None):
     for item in items:
         r=machines_by_id.get(item.object_id)
         if r is None or item.state not in ("WARNING","CRITICAL") or item.reason not in ("usage_high","usage_critical"):continue
-        cpu,ram,disk=usage(r["display_metrics"])
-        cached=ram_includes_cache(r["kind"])
+        cpu,_,disk=usage(r["display_metrics"])
+        mv=ram_view(r)
+        ram,cached=mv.ram,mv.capped
         storage=r["kind"]=="storage"
         for label,column,value,c in ((("Zajęte","disk",disk,False),) if storage else
-                                     (("CPU","cpu",cpu,False),("RAM z cache" if cached else "RAM","ram",ram,cached),("Dysk","disk",disk,False))):
+                                     (("CPU","cpu",cpu,False),(mv.label,"guest_ram" if mv.source=="guest" else "ram",ram,cached),("Dysk","disk",disk,False))):
             if value is not None and value>=USAGE_WARNING:
                 rows.append((value,item,label,column,c))
     rows.sort(key=lambda x:-x[0])
     for value,item,label,column,cached in rows:
         if covered is not None:covered.add((item.object_id,label))
         level=capped(value,cached)
-        history=[(h["observed_at"],h[column]) for h in store.object_history("machines",now-DAY,item.object_id)]
+        if column=="guest_ram":
+            history=[(h["observed_at"],h["ram"]) for h in store.object_history("guest_memory",now-DAY,item.object_id)]
+        else:
+            history=[(h["observed_at"],h[column]) for h in store.object_history("machines",now-DAY,item.object_id)]
         svg,trend=sparkline(history,now,level,label,item.name)
         threshold=USAGE_CRITICAL if level=="CRITICAL" else USAGE_WARNING
-        if cached:
+        if cached and column=="ram" and label=="RAM z cache":
             trend+=" · z cache gościa, maks. obserwacja"
+        elif cached and column=="ram":
+            trend+=" · brak świeżych danych z gościa, maks. obserwacja"
+        elif column=="guest_ram":
+            trend+=" · pomiar z gościa (Sentinel)"
         cards.append(f'<section class="card {level}"><div class="wh"><div class="wl"><span class="lab">{"KRYTYCZNE" if level=="CRITICAL" else "DO OBSERWACJI"}</span>'
                      f'<a class="wt" href="{e(item_href("machines",item.key))}" style="color:inherit">{e(item.name)} · {e(label)}</a>'
                      f'<span class="ws">{e(trend)} · próg {threshold:.0f}%</span></div><span class="wv">{value:.0f}%</span></div>'
@@ -1009,9 +1095,9 @@ def top_usage(machines,limit=4,covered=frozenset()):
     """Highest readings not already shown as a watch card (no repetition on the dashboard)."""
     entries=[]
     for r in machines:
-        cpu,ram,disk=usage(r["display_metrics"])
-        cached=ram_includes_cache(r["kind"])
-        ram_label="RAM z cache" if cached else "RAM"
+        cpu,_,disk=usage(r["display_metrics"])
+        mv=ram_view(r)
+        ram,cached,ram_label=mv.ram,mv.capped,mv.label
         if r["kind"]=="storage":
             entries.append((disk,r["name"],"zajęte",False,"Zajęte",r["object_id"]))
         else:
@@ -1175,7 +1261,7 @@ def page(scheduler,section,csrf,channels,selected=None):
         counts[key]=(len(bad),norm(summary_state(bad)) if bad else "OK")
     counts["events"]=(len(active),norm(summary_state([r["state"] for r in active])) if active else "OK")
     title=dict(SECTIONS)[section]
-    machines_hist=machine_history(scheduler.store,machines,now) if section in ("dashboard","machines") else {}
+    machines_hist=machine_history(scheduler.store,machines,now,scheduler.settings.sentinel.guest_memory_max_age if scheduler.settings.sentinel else 180) if section in ("dashboard","machines") else {}
     sect_strip=lambda key:strip(hourly(section_history(scheduler,key,machines_hist,now),now),dict(SECTIONS)[key],now)
     if section=="dashboard":
         content=dashboard(scheduler,by_section,configured,machines,machines_hist,backups,active,now)
