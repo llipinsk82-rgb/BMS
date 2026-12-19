@@ -179,6 +179,48 @@ service checks or Proxmox data.
   and the external service alerts. Configure the external check's grace period
   to at least two intervals.
 
+#### Telegram message format (v0.4)
+
+Plain text (no `parse_mode`, so names never need Markdown escaping), Polish, at
+most 4096 characters (longer text is cut with `…`). Times use the panel's zone
+(Europe/London). Fields come only from stored reason codes, the check id and the
+inventory name — never tokens, chat ids, URLs or raw probe output.
+
+| Event | Header | Lines |
+|---|---|---|
+| Critical incident | `🔴 KRYTYCZNY · BlackServ` | Obiekt, Przyczyna, Trwa (od …), Incydent `BMS-nnnnnn`, Zalecane, Kontrola · kod |
+| Warning incident | `🟠 OSTRZEŻENIE · BlackServ` | same as critical |
+| Recovery | `🟢 PRZYWRÓCONO · BlackServ` | Obiekt, Była przyczyna, Czas trwania (od … do …), Incydent, Działanie: brak wymaganych, Kontrola · kod |
+| Channel test | `🔵 TEST · BlackServ` | formatter only (`format_test_message`); BMS has no live test-send path |
+
+- *Obiekt* is the inventory name and kind (`app-vm (VM)`); without an inventory
+  entry it falls back to the check's object id.
+- *Przyczyna* reuses the panel's reason texts; an unknown code reads
+  "Kontrola wykryła problem wymagający sprawdzenia." and keeps the raw code in
+  the last line.
+- *Trwa* / *Czas trwania* is measured from the first failing sample; a missing
+  timestamp is shown as `nieznany`, never as zero.
+- *Zalecane* is a read-only hint by reason family (service/probe, HTTP, TLS, DNS,
+  backup, automation, Sentinel agent, usage, machine state); BMS never acts on it.
+- Delivery semantics are unchanged: one OPEN and at most one RECOVERY per
+  incident (outbox `UNIQUE(incident_id,event)`), exponential back-off and
+  `retry_after` on 429, `UNCERTAIN` results are not resent, an incident that
+  recovers before its OPEN is delivered is cancelled, and RECOVERY is sent only
+  if OPEN was sent (or may have been).
+
+#### Healthchecks (external watchdog) limitations
+
+- BMS sends only a bare success ping (`POST hc-ping.com/<uuid>`, empty body).
+  It does not use `/fail`, `/start`, exit codes or a log body, so Healthchecks
+  knows only "alive / silent", never which check failed.
+- Alerts about a silent BMS are written and sent by Healthchecks itself
+  (its own integrations, including its Telegram integration). Their language
+  (English) and layout are fixed by Healthchecks and cannot be changed by BMS;
+  only the check name and description set in the Healthchecks UI appear in them.
+  Name the check in Polish there if wanted (no hostnames if the project is shared).
+- The ping UUID is a credential: it lives in `ping_id_file` (0600) and is never
+  logged or shown in the panel.
+
 ### 4.6a Known gaps (`[[known_gaps]]`, optional)
 
 `name`, `reason`, `close` (what would close it). Shown on the dashboard under

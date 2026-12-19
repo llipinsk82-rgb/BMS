@@ -38,14 +38,16 @@ def build(tmp_path,running=(),offline=(),public_origin=None,services=()):
 def test_config_policy_overrides_panel_and_locks_the_form(tmp_path):
     scheduler,store=build(tmp_path,running=(701,702),offline=(703,))
     client=TestClient(create_app(scheduler),base_url="https://fixture.invalid")
-    text=client.get("/machines",auth=AUTH).text
-    row=lambda name: re.search(r'<details class="mc [A-Z_]+" id="machines-[^"]+">(?:(?!</details>).)*'+name+r'(?:(?!</details>).)*</details>',text,re.S).group(0)
+    ids={"alpha":"fixture/qemu/701","beta":"fixture/lxc/702","gamma":"fixture/lxc/703","delta":"fixture/qemu/704"}
+    def row(name):
+        page=client.get("/machines?m="+ids[name],auth=AUTH).text
+        return re.search(r'<section class="card mdet [A-Z_]+" id="szczegoly".*?</section>',page,re.S).group(0)
     assert 'b OK' in row("alpha") and "Stan zgodny" in row("alpha") and "(konfiguracja)" in row("alpha")
     assert 'b EXPECTED_OFFLINE' in row("gamma") and "<form" not in row("gamma")
     assert "Polityka ustawiona w konfiguracji" in row("beta")
     # unlisted guests keep the panel policy: pending is UNKNOWN, never OK
     assert 'b UNKNOWN' in row("delta") and "<form" in row("delta") and "(panel)" in row("delta")
-    csrf=re.search(r'name="csrf" value="([^"]+)"',text).group(1)
+    csrf=re.search(r'name="csrf" value="([^"]+)"',row("delta")).group(1)
     r=client.post("/machine-policy",data={"csrf":csrf,"object_id":"fixture/qemu/701","expected_state":"stopped"},auth=AUTH)
     assert r.status_code==409 and store.inventory("fixture")[0]["expected_state"]=="pending"
     r=client.post("/machine-policy",data={"csrf":csrf,"object_id":"fixture/qemu/704","expected_state":"running"},auth=AUTH,follow_redirects=False)
@@ -116,7 +118,7 @@ def test_known_gaps_from_configuration_are_listed(tmp_path):
 def test_lists_put_problems_first_ok_next_and_intended_offline_last(tmp_path):
     scheduler,_=build(tmp_path,running=(701,702),offline=(703,))
     text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/machines",auth=AUTH).text
-    order=[text.index(f'>{name}</span>') for name in ("delta","alpha","gamma")]  # UNKNOWN, OK, EXPECTED_OFFLINE
+    order=[text.index(f'>{name}</a>') for name in ("delta","alpha","gamma")]  # UNKNOWN, OK, EXPECTED_OFFLINE
     assert order==sorted(order)
 
 
@@ -125,8 +127,9 @@ def test_machine_rows_show_bars_and_never_draw_missing_metrics_as_zero(tmp_path)
     text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/machines",auth=AUTH).text
     assert 'title="RAM 50.0%"' in text and 'style="width:50%"' in text
     assert 'title="CPU: brak danych"' in text and 'width:0%' not in text
-    assert "2 min temu" in text and "<time" in text
-    assert "2 godz. 0 min" in text  # uptime in details
+    detail=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/machines?m=fixture/qemu/701",auth=AUTH).text
+    assert "2 min temu" in detail and "<time" in detail
+    assert "2 godz. 0 min" in detail  # uptime in details
 
 
 def test_states_carry_a_symbol_and_text_not_only_colour(tmp_path):
@@ -150,7 +153,7 @@ def test_navigation_has_phone_menu_and_problem_counts(tmp_path):
 def test_public_origin_accepted_for_policy_form_behind_proxy(tmp_path):
     scheduler,store=build(tmp_path,public_origin="https://panel.fixture.invalid")
     client=TestClient(create_app(scheduler),base_url="https://10.0.0.1:8765")
-    csrf=re.search(r'name="csrf" value="([^"]+)"',client.get("/machines",auth=AUTH).text).group(1)
+    csrf=re.search(r'name="csrf" value="([^"]+)"',client.get("/machines?m=fixture/qemu/704",auth=AUTH).text).group(1)
     data={"csrf":csrf,"object_id":"fixture/qemu/704","expected_state":"running"}
     assert client.post("/machine-policy",data=data,auth=AUTH,headers={"Origin":"https://other.invalid"}).status_code==403
     r=client.post("/machine-policy",data=data,auth=AUTH,headers={"Origin":"https://panel.fixture.invalid"},follow_redirects=False)

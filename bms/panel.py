@@ -1,7 +1,9 @@
 """Authenticated, server-rendered Polish operator panel. No arbitrary target execution.
 
 v0.3 "premium" layout: dark cards, a status ring, 24 h strips and sparklines drawn from stored
-samples, server-rendered SVG only. No JavaScript: navigation and expansion use <details>. Missing
+samples, server-rendered SVG only. No JavaScript: navigation and expansion use <details>.
+v0.4: machines are one table; the selected machine (?m=<object_id>) opens in a separate panel
+above it, so no row or card is ever stretched by expanded details. Missing
 data is always shown as missing ("Brak danych", grey, dashed "?"), never as OK, green or 0%.
 """
 import base64
@@ -13,7 +15,7 @@ from html import escape
 import ipaddress
 from pathlib import Path
 import secrets
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from zoneinfo import ZoneInfo
 from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse, Response
@@ -200,43 +202,73 @@ dl{display:grid;grid-template-columns:minmax(96px,max-content) minmax(0,1fr);gap
 select,button{font:inherit;font-size:14px;background:#161a20;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-height:40px;max-width:100%}
 button{cursor:pointer;border-color:#2c3540}button:hover{border-color:var(--link)}
 form{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-/* machine cards */
-.mgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
-.mc{background:var(--card);border:1px solid var(--line);border-radius:16px;min-width:0}
-.mc.WARNING{border-color:#3a2c12}.mc.CRITICAL{border-color:#47201f}.mc.UNKNOWN,.mc.STALE{border-style:dashed;border-color:#2a313b}
-.mc>summary{list-style:none;cursor:pointer;display:flex;flex-direction:column;gap:12px;padding:14px 16px}
-.mc>summary::-webkit-details-marker{display:none}.mc[open]>summary{border-bottom:1px solid var(--line)}
-.mh{display:grid;grid-template-columns:22px minmax(0,1fr) auto;column-gap:12px;align-items:center}
+/* meters (detail panel) */
 .meters{display:flex;flex-direction:column;gap:7px}
 .mt{display:grid;grid-template-columns:38px minmax(0,1fr) 44px;align-items:center;gap:10px;font-size:12px;color:var(--muted)}
 .mt .track{height:4px}.mv{font:600 12.5px var(--mono);color:var(--soft);text-align:right}
-.mt.none .mv{color:var(--dim);font-weight:500}.mt.none .track{background:repeating-linear-gradient(90deg,var(--track) 0 4px,transparent 4px 7px)}
-.mf{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;font-size:12px;color:var(--dim)}
-.mc .more{padding:12px 16px 14px}
-/* service chips */
-.sh{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 16px}
-.sh .sn{display:flex;flex-direction:column;gap:2px;min-width:0}.sh .st{font-weight:600;font-size:16px;overflow-wrap:anywhere}
-.sh .ss{font:12.5px var(--mono);color:var(--muted)}
-.chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px 14px}
-.chip{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:4px 10px 4px 6px;border:1px solid var(--line);border-radius:999px;background:#0d1014;color:var(--soft);font-size:12.5px;max-width:100%}
-.chip:hover{color:var(--text);border-color:#2c3540}.chip .b{width:18px;height:18px;font-size:10px}
-.chip.WARNING{border-color:#3a2c12}.chip.CRITICAL{border-color:#47201f}.chip.UNKNOWN,.chip.STALE{border-style:dashed;border-color:#2a313b}
-.chip span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fold{border-top:1px solid var(--line)}.fold>summary{cursor:pointer;padding:12px 16px;font-size:13px;color:var(--link);list-style:none;min-height:44px;display:flex;align-items:center}
-.fold>summary::-webkit-details-marker{display:none}.fold>summary::after{content:"↓";margin-left:6px}.fold[open]>summary::after{content:"↑"}
+.mt.none .mv,.tm.none .mv{color:var(--dim);font-weight:500}
+.mt.none .track,.tm.none .track{background:repeating-linear-gradient(90deg,var(--track) 0 4px,transparent 4px 7px)}
+/* machine table: one line per machine; details open in a separate panel, rows never stretch */
+.mtab{width:100%;border-collapse:collapse;font-size:14px}
+.mtab th,.mtab td{padding:9px 10px;border-top:1px solid var(--line);text-align:left;vertical-align:middle;font-weight:400}
+.mtab thead th{border-top:0;padding:12px 10px 8px;font-size:11.5px;color:var(--muted);letter-spacing:.06em;font-weight:600;text-transform:uppercase;white-space:nowrap}
+.mtab th:first-child,.mtab td:first-child{padding-left:16px}.mtab th:last-child,.mtab td:last-child{padding-right:16px}
+.mtab tbody tr{position:relative}.mtab tbody tr:hover{background:#13171d}.mtab tr.sel{background:#171c23}
+.mtab tr.WARNING>:first-child{box-shadow:inset 3px 0 0 var(--warn)}.mtab tr.CRITICAL>:first-child{box-shadow:inset 3px 0 0 var(--crit)}
+.mtab .mn{min-width:0;max-width:300px}.mtab .mn a{color:var(--text);font-weight:600;overflow-wrap:anywhere}
+.mtab .mn a::after{content:"";position:absolute;inset:0}.mtab tr.sel .mn a{color:var(--link)}
+.mtab .mn .sub{max-width:300px}.mtab .kt{display:none}
+.mtab .mk{color:var(--muted);white-space:nowrap}
+.ms{white-space:nowrap}.ms .b{width:20px;height:20px;font-size:11px;margin-right:7px;vertical-align:middle}.ms .state{font-size:13px}
+.tm{display:flex;flex-direction:column;gap:4px;width:64px}.tm .mv{text-align:left}.tm .track{height:3px}
+.na{color:var(--dim);font-size:12px}
+.mtab .strip{align-items:flex-start}.mtab .sc{display:none}
+.mtab thead .num{width:84px}
+/* machine detail panel */
+.mdet{scroll-margin-top:12px}.mdet.WARNING{border-color:#3a2c12}.mdet.CRITICAL{border-color:#47201f}
+.dh{display:grid;grid-template-columns:22px minmax(0,1fr) auto;column-gap:12px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}
+.dh h2{margin:0;font-size:17px;font-weight:600;overflow-wrap:anywhere}
+.dh .close{display:inline-flex;align-items:center;min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:10px;font-size:13px;white-space:nowrap}
+.db{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:14px 16px 16px}
+.dm{display:flex;flex-direction:column;gap:12px}
+.dm .mf{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;font-size:12px;color:var(--dim)}
+.db dl{margin:0}.db form,.db p{margin-top:12px}
+/* service groups */
+.sh{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px}
+.sh .sn{display:flex;align-items:baseline;gap:10px;min-width:0;flex-wrap:wrap}.sh .st{font-weight:600;font-size:15px;overflow-wrap:anywhere}
+.sh .ss{font:12.5px var(--mono);color:var(--muted)}.sh h2{margin:0}
 .kv{display:flex;justify-content:space-between;gap:12px;padding:13px 16px;border-top:1px solid var(--line);font-size:14px}
 .kv:first-child{border-top:0}.cap+.kv{border-top:1px solid var(--line)}.kv span:first-child{color:var(--muted)}.kv span:last-child{text-align:right}
 footer{color:var(--dim);font-size:12px;padding:8px 4px 0}
 .dash,.cols{display:flex;flex-direction:column;gap:14px}
-@media(min-width:700px){.mgrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.ph{margin:0;font-size:20px;font-weight:600;letter-spacing:-.02em;line-height:1.2;color:var(--text)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* phone: the machine table becomes one compact block per machine (labels from data-l, no JS) */
+@media(max-width:699px){
+ .mtab thead{display:none}.mtab,.mtab tbody{display:block}
+ .mtab tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:12px;row-gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
+ .mtab tbody tr:first-child{border-top:0}
+ .mtab th,.mtab td{display:block;padding:0;border:0}.mtab th:first-child,.mtab td:first-child,.mtab td:last-child{padding:0}
+ .mtab tr.WARNING{box-shadow:inset 3px 0 0 var(--warn)}.mtab tr.CRITICAL{box-shadow:inset 3px 0 0 var(--crit)}
+ .mtab tr>:first-child{box-shadow:none!important}
+ .mtab .mn{grid-column:1/3;max-width:none}.mtab .mn .sub{max-width:none}.mtab .kt{display:inline}
+ .mtab .mk{display:none}.mtab .ms{grid-column:3;text-align:right}.mtab .ms .state{display:none}
+ .mtab td[data-l]::before{content:attr(data-l);display:block;font-size:11px;color:var(--muted);margin-bottom:2px}
+ .db dl{grid-template-columns:minmax(0,38%) minmax(0,1fr)}.dh .sub{white-space:normal}
+ .tm{width:auto}.mtab .h24{grid-column:1/-1}.mtab .strip{flex-direction:row;align-items:center;gap:8px}.mtab .sc{display:inline}
+}
 @media(min-width:900px){
  .menu{display:none}.deskn{display:flex;gap:2px;flex-wrap:wrap;justify-content:flex-end}
  .deskn a{min-height:36px;padding:7px 11px;font-size:14px}
  main{padding:8px 20px 32px}
  .dash{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}.dash>.span{grid-column:1/-1}
- .mgrid{grid-template-columns:repeat(3,minmax(0,1fr))}
- .cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+ .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
  .hero{padding:24px 28px;gap:28px}
+ /* compact one-line list rows: name and reason side by side */
+ .row>summary,.line{padding:10px 16px}
+ .nb{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:16px;align-items:baseline}
+ .more dl,.db dl{grid-template-columns:minmax(110px,max-content) minmax(0,1fr) minmax(110px,max-content) minmax(0,1fr)}
+ .db{grid-template-columns:260px minmax(0,1fr);gap:24px}
 }
 """
 
@@ -490,6 +522,8 @@ class Item:
     strip: str = ""
     object_id: str | None = None
     ram_cached: bool = False
+    values: tuple = (None,None,None)  # cpu, ram, disk percent for the machine table
+    storage: bool = False
 
 
 def usage_note(cpu,ram,disk,storage=False,ram_cached=False):
@@ -499,11 +533,6 @@ def usage_note(cpu,ram,disk,storage=False,ram_cached=False):
     if not hits:return None
     crit,value,label=max(hits)
     return f"{label} {value:.0f}% ≥ {USAGE_CRITICAL if crit else USAGE_WARNING:.0f}%"
-
-
-def machine_group(r):
-    if str(r["display_state"])=="EXPECTED_OFFLINE":return "offline"
-    return {"node":"host","qemu":"vm","lxc":"ct","storage":"storage"}.get(r["kind"],"host")
 
 
 def machine_items(machines,csrf):
@@ -538,8 +567,8 @@ def machine_items(machines,csrf):
         metrics=[meter("Zajęte",disk)] if storage else [meter("CPU",cpu),meter("RAM",ram,cached),meter("Dysk",disk)]
         note=usage_note(cpu,ram,disk,storage,cached) if r["display_reason"] in ("usage_high","usage_critical") else None
         items.append(Item("machines",r["object_id"],r["name"],KINDS.get(r["kind"],r["kind"]),str(r["display_state"]),
-                          r["display_reason"],r["observed_at"],details,metrics,form,note=note,group=machine_group(r),
-                          object_id=r["object_id"],ram_cached=cached and ram is not None))
+                          r["display_reason"],r["observed_at"],details,metrics,form,note=note,
+                          object_id=r["object_id"],ram_cached=cached and ram is not None,values=(cpu,ram,disk),storage=storage))
     return items
 
 
@@ -804,7 +833,7 @@ def ring(counts,total):
 
 def row(item,now):
     sub=e(item.note) if item.note else short_reason(item.reason)
-    summary=(f'{badge(item.state)}<span><span class="name">{e(item.name)}</span>'
+    summary=(f'{badge(item.state)}<span class="nb"><span class="name">{e(item.name)}</span>'
              f'<span class="sub">{e(item.kind)} · {sub}</span></span>{ago(item.observed_at,now)}')
     details=''.join(f'<dt>{e(k)}</dt><dd>{v}</dd>' for k,v in item.details)
     return (f'<details class="row {norm(item.state)}{item.css}" id="{e(item.section)}-{e(item.key)}"><summary>{summary}</summary>'
@@ -822,15 +851,66 @@ def card(body,css="",cap=None,count=None):
     return f'<section class="card{css}">{head}{body}</section>'
 
 
-def machine_card(item,now):
+def item_href(section,key):
+    """Link to one object. Machines open the separate detail panel (server-side selection, no JS)."""
+    if section=="machines":
+        return f'/machines?m={quote(str(key),safe="/")}#szczegoly'
+    return f'/{section}#{section}-{key}'
+
+
+def cell_meter(label,value,cached=False):
+    """Compact table cell: number over a 3 px bar. Missing data is a dash over a dotted track, never 0%."""
+    if value is None:
+        return f'<span class="tm none" title="{e(label)}: brak danych"><span class="mv">—</span><span class="track"></span></span>'
+    value=max(0.0,min(100.0,value))
+    level=capped(value,cached)
+    title=f"{label} {value:.1f}%"+(" (Proxmox, z cache gościa)" if cached else "")
+    return (f'<span class="tm lv-{level}" title="{e(title)}"><span class="mv lv-{level}">{value:.0f}%{"*" if cached else ""}</span>'
+            f'<span class="track"><i class="lv-{level}" style="width:{value:.0f}%"></i></span></span>')
+
+
+NOT_APPLICABLE='<span class="na" title="nie dotyczy">n/d</span>'
+
+
+def machine_row(item,selected):
+    sub=e(item.note) if item.note else short_reason(item.reason)
+    cpu,ram,disk=item.values
+    sel=selected==item.key
+    current=' aria-current="true"' if sel else ""
+    cells=([NOT_APPLICABLE,NOT_APPLICABLE,cell_meter("Zajęte",disk)] if item.storage else
+           [cell_meter("CPU",cpu),cell_meter("RAM",ram,item.ram_cached),cell_meter("Dysk",disk)])
+    labels=("CPU","RAM*" if item.ram_cached else "RAM","Zajęte" if item.storage else "Dysk")
+    return (f'<tr class="mr {norm(item.state)}{" sel" if sel else ""}" id="machines-{e(item.key)}">'
+            f'<th scope="row" class="mn"><a href="{e(item_href("machines",item.key))}"{current}>{e(item.name)}</a>'
+            f'<span class="sub"><span class="kt">{e(item.kind)} · </span>{sub}</span></th>'
+            f'<td class="mk">{e(item.kind)}</td>'
+            f'<td class="ms">{badge(item.state)}{state(item.state)}</td>'
+            +"".join(f'<td data-l="{e(l)}">{c}</td>' for l,c in zip(labels,cells))
+            +f'<td class="h24">{item.strip}</td></tr>')
+
+
+def machine_table(items,selected):
+    head=('<thead><tr><th scope="col">Nazwa</th><th scope="col">Typ</th><th scope="col">Stan</th>'
+          '<th scope="col" class="num">CPU</th><th scope="col" class="num">RAM</th><th scope="col" class="num">Dysk</th>'
+          '<th scope="col">Historia 24 h</th></tr></thead>')
+    body="".join(machine_row(i,selected) for i in items)
+    cached=any(i.ram_cached for i in items)
+    return (f'<section class="card" aria-label="Lista maszyn"><table class="mtab"><caption class="sr">Maszyny: stan, zajęcie zasobów i historia 24 h</caption>'
+            f'{head}<tbody>{body}</tbody></table></section>'
+            +('<p class="note">* RAM VM z Proxmox obejmuje cache gościa; sam RAM daje najwyżej stan obserwacji.</p>' if cached else ""))
+
+
+def machine_detail(item,now):
+    """Separate panel for the selected machine: details, meters and the policy form."""
     sub=e(item.note) if item.note else short_reason(item.reason)
     details=''.join(f'<dt>{e(k)}</dt><dd>{v}</dd>' for k,v in item.details)
-    return (f'<details class="mc {norm(item.state)}" id="machines-{e(item.key)}"><summary>'
-            f'<span class="mh">{badge(item.state)}<span><span class="name">{e(item.name)}</span>'
-            f'<span class="sub">{e(item.kind)} · {sub}</span></span>{ago(item.observed_at,now)}</span>'
-            f'<span class="meters">{"".join(item.metrics or ())}</span>'
-            f'<span class="mf"><span>Ostatnie 24 h{"<br>* RAM z Proxmox, z cache gościa" if item.ram_cached else ""}</span>{item.strip}</span></summary>'
-            f'<div class="more"><dl>{details}</dl>{item.form}</div></details>')
+    return (f'<section class="card mdet {norm(item.state)}" id="szczegoly" aria-labelledby="mdet-h">'
+            f'<div class="dh">{badge(item.state)}<span class="nb2"><h2 id="mdet-h">{e(item.name)}</h2>'
+            f'<span class="sub">{e(item.kind)} · {sub} · odczyt {ago(item.observed_at,now)}</span></span>'
+            f'<a class="close" href="/machines#machines-{e(item.key)}">Zamknij</a></div>'
+            f'<div class="db"><div class="dm"><div class="meters">{"".join(item.metrics or ())}</div>'
+            f'<div class="mf">Ostatnie 24 h {item.strip}</div></div>'
+            f'<div><dl>{details}</dl>{item.form}</div></div></section>')
 
 
 def attention(items,now,skip_usage_warnings=False):
@@ -848,12 +928,12 @@ def attention(items,now,skip_usage_warnings=False):
         if len(members)==1:
             m=members[0]
             sub=e(m.note) if m.note else short_reason(why)
-            out.append(f'<a class="line {norm(st)}" href="/{section}#{e(section)}-{e(m.key)}">{badge(st)}<span><span class="name">{e(m.name)}</span>'
+            out.append(f'<a class="line {norm(st)}" href="{e(item_href(section,m.key))}">{badge(st)}<span class="nb"><span class="name">{e(m.name)}</span>'
                        f'<span class="sub">{e(label)} · {sub}</span></span>{ago(seen,now)}</a>')
             continue
         noun=plural(len(members),"obiekt","obiekty","obiektów")
-        names=''.join(f'<li><a href="/{section}#{e(section)}-{e(m.key)}">{e(m.name)}</a></li>' for m in members)
-        out.append(f'<details class="row group {norm(st)}"><summary>{badge(st)}<span><span class="name">{e(label)}: {len(members)} {noun}</span>'
+        names=''.join(f'<li><a href="{e(item_href(section,m.key))}">{e(m.name)}</a></li>' for m in members)
+        out.append(f'<details class="row group {norm(st)}"><summary>{badge(st)}<span class="nb"><span class="name">{e(label)}: {len(members)} {noun}</span>'
                    f'<span class="sub">{short_reason(why)}</span></span>{ago(seen,now)}</summary>'
                    f'<div class="more"><p>{reason(why)}</p><ul class="names">{names}</ul></div></details>')
     return out
@@ -871,11 +951,13 @@ def counts_of(items):
 KPI_WORDS={"machines":"sprawnych","backups":"w terminie","services":"odpowiada","automation":"wykonanych","sentinel":"online"}
 
 
-def kpi(section,items,configured,strip_html,link=True):
+def kpi(section,items,configured,strip_html,link=True,title=False):
     label=dict(SECTIONS)[section]
     tag,href=("a",f' href="/{section}"') if link else ("div","")
+    # On a section's own page the label is the page title (h1), not a repeated small caption.
+    name=f'<h1 class="ph">{e(label)}</h1>' if title else f'<span class="kn">{e(label)}</span>'
     if not configured:
-        return (f'<{tag} class="kpi"{href}><span class="kl"><span class="kn">{e(label)}</span>'
+        return (f'<{tag} class="kpi"{href}><span class="kl">{name}'
                 f'<span class="big UNKNOWN">—<small>źródło nieskonfigurowane</small></span></span>'
                 f'<span class="strip"><span class="b GAP" role="img" aria-label="Luka monitoringu">⊘</span><span class="sc">LUKA</span></span></{tag}>')
     counts=counts_of(items)
@@ -888,12 +970,13 @@ def kpi(section,items,configured,strip_html,link=True):
         number,word="—","brak obiektów"
     else:
         number=str(ok)
-    return (f'<{tag} class="kpi"{href}><span class="kl"><span class="kn">{e(label)}</span>'
+    return (f'<{tag} class="kpi"{href}><span class="kl">{name}'
             f'<span class="big {level if level!="OK" else ""}">{e(number)}<small>{e(word)}</small></span></span>{strip_html}</{tag}>')
 
 
-def watch_cards(items,machines_by_id,store,now):
-    """One card per resource at or above 80 %: value, 24 h sparkline, thresholds."""
+def watch_cards(items,machines_by_id,store,now,covered=None):
+    """One card per resource at or above 80 %: value, 24 h sparkline, thresholds.
+    covered (a set) receives (object_id, label) of every resource that got a card."""
     cards=[]
     rows=[]
     for item in items:
@@ -908,6 +991,7 @@ def watch_cards(items,machines_by_id,store,now):
                 rows.append((value,item,label,column,c))
     rows.sort(key=lambda x:-x[0])
     for value,item,label,column,cached in rows:
+        if covered is not None:covered.add((item.object_id,label))
         level=capped(value,cached)
         history=[(h["observed_at"],h[column]) for h in store.object_history("machines",now-DAY,item.object_id)]
         svg,trend=sparkline(history,now,level,label,item.name)
@@ -915,26 +999,29 @@ def watch_cards(items,machines_by_id,store,now):
         if cached:
             trend+=" · z cache gościa, maks. obserwacja"
         cards.append(f'<section class="card {level}"><div class="wh"><div class="wl"><span class="lab">{"KRYTYCZNE" if level=="CRITICAL" else "DO OBSERWACJI"}</span>'
-                     f'<a class="wt" href="/machines#machines-{e(item.key)}" style="color:inherit">{e(item.name)} · {e(label)}</a>'
+                     f'<a class="wt" href="{e(item_href("machines",item.key))}" style="color:inherit">{e(item.name)} · {e(label)}</a>'
                      f'<span class="ws">{e(trend)} · próg {threshold:.0f}%</span></div><span class="wv">{value:.0f}%</span></div>'
                      f'<div class="spark">{svg}</div><div class="axis" aria-hidden="true"><span>-24h</span><span>-12h</span><span>teraz</span></div></section>')
     return cards
 
 
-def top_usage(machines,limit=4):
+def top_usage(machines,limit=4,covered=frozenset()):
+    """Highest readings not already shown as a watch card (no repetition on the dashboard)."""
     entries=[]
     for r in machines:
         cpu,ram,disk=usage(r["display_metrics"])
         cached=ram_includes_cache(r["kind"])
+        ram_label="RAM z cache" if cached else "RAM"
         if r["kind"]=="storage":
-            entries.append((disk,r["name"],"zajęte",False))
+            entries.append((disk,r["name"],"zajęte",False,"Zajęte",r["object_id"]))
         else:
-            entries+=[(cpu,r["name"],"CPU",False),(ram,r["name"],"RAM z cache" if cached else "RAM",cached),(disk,r["name"],"dysk",False)]
-    entries=sorted((x for x in entries if x[0] is not None),key=lambda x:-x[0])[:limit]
+            entries+=[(cpu,r["name"],"CPU",False,"CPU",r["object_id"]),(ram,r["name"],ram_label,cached,ram_label,r["object_id"]),
+                      (disk,r["name"],"dysk",False,"Dysk",r["object_id"])]
+    entries=sorted((x for x in entries if x[0] is not None and (x[5],x[4]) not in covered),key=lambda x:-x[0])[:limit]
     if not entries:
-        return '<p class="empty">Brak odczytów zajęcia zasobów.</p>'
+        return ""
     out=[]
-    for value,name,label,cached in entries:
+    for value,name,label,cached,_,_ in entries:
         level=capped(value,cached)
         out.append(f'<div class="use lv-{level}"><div class="ut"><span class="un">{e(name)} <span>· {e(label)}</span></span>'
                    f'<span class="uv">{value:.0f}%</span></div><div class="track"><i style="width:{value:.0f}%"></i></div></div>')
@@ -970,7 +1057,7 @@ def gap_list(gaps):
     if not gaps:
         return '<p class="empty">Brak znanych luk monitoringu.</p>'
     return '<div class="list">'+''.join(
-        f'<details class="row gap"><summary>{gap_badge()}<span><span class="name">{e(name)}</span>'
+        f'<details class="row gap"><summary>{gap_badge()}<span class="nb"><span class="name">{e(name)}</span>'
         f'<span class="sub">{e(why)}</span></span><span class="age"></span></summary>'
         f'<div class="more"><dl><dt>Powód</dt><dd>{e(why)}</dd><dt>Co zamknie lukę</dt><dd>{e(close)}</dd></dl></div></details>'
         for name,why,close in gaps)+'</div>'
@@ -996,7 +1083,6 @@ LOGO=('<svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path 
       'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>')
 MENU_ICON=('<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" stroke="currentColor" '
            'stroke-width="1.8" stroke-linecap="round"></path></svg>')
-GROUPS=(("host","Host"),("vm","VM"),("ct","Kontenery"),("storage","Storage"),("offline","Planowo wyłączone"))
 
 
 def hhmm(value):
@@ -1042,9 +1128,14 @@ def dashboard(scheduler,by_section,configured,machines,machines_hist,backups,act
                  for k in ("machines","backups","services","automation"))
     out.append(f'<section class="card" aria-label="Podsumowanie źródeł">{rows}</section>')
     machines_by_id={r["object_id"]:r for r in machines}
-    out+=watch_cards(by_section["machines"],machines_by_id,scheduler.store,now)
+    covered=set()
+    out+=watch_cards(by_section["machines"],machines_by_id,scheduler.store,now,covered)
     if configured["machines"]:
-        out.append(card(top_usage(machines),cap="Największe zajęcie"))
+        usage_rows=top_usage(machines,covered=covered)
+        if usage_rows:
+            out.append(card(usage_rows,cap="Pozostałe największe zajęcie" if covered else "Największe zajęcie"))
+        elif not covered:
+            out.append(card('<p class="empty">Brak odczytów zajęcia zasobów.</p>',cap="Największe zajęcie"))
     gaps=monitoring_gaps(settings,configured,backups,get_automation(scheduler,now))
     if gaps:
         n=len(gaps)
@@ -1057,16 +1148,12 @@ def dashboard(scheduler,by_section,configured,machines,machines_hist,backups,act
 
 
 def section_head(section,items,configured,strip_html=""):
-    """Top card of a list section: count + 24 h strip, then the section's problems first."""
-    return f'<section class="card">{kpi(section,items,configured,strip_html,link=False)}</section>'
+    """Top card of a list section: page title, count and 24 h strip. Lists below are sorted problems
+    first, so a separate 'needs attention' card would only repeat them (the dashboard keeps it)."""
+    return f'<section class="card">{kpi(section,items,configured,strip_html,link=False,title=True)}</section>'
 
 
-def problems_card(items,now):
-    problems=attention(items,now)
-    return card('<div class="list">'+"".join(problems)+'</div>',cap="Wymagają uwagi",count=len(problems)) if problems else ""
-
-
-def page(scheduler,section,csrf,channels):
+def page(scheduler,section,csrf,channels,selected=None):
     now=utc_now()
     settings=scheduler.settings
     configured=configured_sources(settings)
@@ -1096,18 +1183,21 @@ def page(scheduler,section,csrf,channels):
         items=by_section["machines"]
         for item in items:
             item.strip=strip(hourly(machines_hist.get(item.object_id,[]),now),f"{item.name}",now,small=True)
-        content=section_head("machines",items,configured["machines"],sect_strip("machines"))+problems_card(items,now)
+        content=section_head("machines",items,configured["machines"],sect_strip("machines"))
         if not items:
             content+=card(f'<p class="empty">{"Brak danych z Proxmox." if configured["machines"] else "Źródło Proxmox nie jest skonfigurowane."}</p>')
-        for key,label in GROUPS:
-            members=[i for i in items if i.group==key]
-            if members:
-                content+=(f'<section aria-label="{e(label)}"><h2 class="cap" style="padding:6px 4px 10px">{e(label)}<span class="c">{len(members)}</span></h2>'
-                          '<div class="mgrid">'+"".join(machine_card(i,now) for i in members)+'</div></section>')
-        content+='<p class="note">Dotknij karty, aby zobaczyć szczegóły i politykę. Dla VM dysk to główny system plików (/), gdy agent gościa go raportuje. „—” to brak danych, nie 0%. Pasek 24 h: jedna kreska na godzinę, szara = brak próbek.</p>'
+        else:
+            chosen=next((i for i in items if i.key==selected),None) if selected else None
+            if chosen:
+                content+=machine_detail(chosen,now)
+            elif selected:
+                content+='<p class="note" id="szczegoly">Nie znaleziono wybranej maszyny. Wybierz ją z listy.</p>'
+            content+=machine_table(items,chosen.key if chosen else None)
+        content+=('<p class="note">Wybierz maszynę, aby zobaczyć szczegóły i politykę oczekiwanego stanu. Dla VM dysk to główny system plików (/), '
+                  'gdy agent gościa go raportuje. „—” to brak danych, nie 0%; „n/d” — nie dotyczy. Historia 24 h: jedna kreska na godzinę, szara = brak próbek.</p>')
     elif section=="backups":
         items=by_section["backups"]
-        content=section_head("backups",items,configured["backups"],sect_strip("backups"))+problems_card(items,now)
+        content=section_head("backups",items,configured["backups"],sect_strip("backups"))
         content+=card(row_list(items,now,"Brak danych o kopiach." if configured["backups"] else "Odczyt kopii zapasowych nie jest skonfigurowany."),cap="Plany kopii",count=len(items))
         uncovered=missing_backup_plans(machines,backups) if configured["backups"] and backups else []
         if uncovered:
@@ -1116,7 +1206,7 @@ def page(scheduler,section,csrf,channels):
         content+='<p class="note">Obecność archiwum nie potwierdza możliwości odtworzenia.</p>'
     elif section=="services":
         items=by_section["services"]
-        content=section_head("services",items,configured["services"],sect_strip("services"))+problems_card(items,now)
+        content=section_head("services",items,configured["services"],sect_strip("services"))
         if not items:
             content+=card('<p class="empty">Brak skonfigurowanych kontroli usług.</p>')
         groups={}
@@ -1130,29 +1220,29 @@ def page(scheduler,section,csrf,channels):
         for server,members in ordered:
             level=norm(summary_state([i.state for i in members]))
             ok=sum(bucket(i.state)=="OK" for i in members)
-            chips="".join(f'<a class="chip {norm(i.state)}" href="#services-{e(i.key)}" title="{e(i.kind)} · {short_reason(i.reason)}">{badge(i.state)}<span>{e(i.name)}</span></a>' for i in members)
             samples=[s for i in members for s in history.get(i.key,[])]
-            blocks.append(f'<section class="card {level if level in ("WARNING","CRITICAL") else ""}"><div class="sh"><span class="sn"><span class="st">{e(server)}</span>'
+            # One compact list per server (full width): expanding a check never stretches a neighbour.
+            blocks.append(f'<section class="card {level if level in ("WARNING","CRITICAL") else ""}" aria-label="Usługi {e(server)}"><div class="sh"><span class="sn"><h2 class="st">{e(server)}</h2>'
                           f'<span class="ss">{ok}/{len(members)} OK</span></span>{strip(hourly(samples,now),f"Usługi {server}",now,small=True)}</div>'
-                          f'<div class="chips">{chips}</div><details class="fold"{" open" if level not in ("OK",) else ""}><summary>Szczegóły kontroli ({len(members)})</summary>{row_list(members,now)}</details></section>')
-        content+='<div class="cols">'+"".join(blocks)+'</div>' if blocks else ""
+                          f'{row_list(members,now)}</section>')
+        content+="".join(blocks)
     elif section=="sentinel":
         items=by_section["sentinel"]
         if not configured["sentinel"]:
             content=section_head("sentinel",items,False)+card('<p class="empty">Źródło Sentinel nie jest skonfigurowane (brak tokenu Hubu tylko do odczytu). Stan agentów: brak danych.</p>')
         else:
             content=(section_head("sentinel",items,True,'<span class="strip"><span class="sc">BEZ HISTORII</span></span>')
-                     +problems_card(items,now)+card(row_list(items,now),cap="Agenci",count=len(items)))
+                     +card(row_list(items,now),cap="Agenci",count=len(items)))
     elif section=="automation":
         items=by_section["automation"]
-        content=section_head("automation",items,configured["automation"],sect_strip("automation"))+problems_card(items,now)
+        content=section_head("automation",items,configured["automation"],sect_strip("automation"))
         content+=card(row_list(items,now,"Brak danych o automatyzacjach." if configured["automation"] else "Odczyt automatyzacji nie jest skonfigurowany."),cap="Zadania",count=len(items))
         content+='<p class="note">Źródło: historia zadań vzdump w Proxmox (tylko odczyt). Inne automatyzacje (cron, timery systemd) nie mają zweryfikowanego źródła.</p>'
     elif section=="events":
         items=event_items(events)
         n=len(active)
         level=norm(summary_state([r["state"] for r in active])) if active else ""
-        content=(f'<section class="card"><div class="kpi"><span class="kl"><span class="kn">Incydenty</span>'
+        content=(f'<section class="card"><div class="kpi"><span class="kl"><h1 class="ph">Zdarzenia</h1>'
                  f'<span class="big {level}">{n}<small>{"aktywny" if n==1 else "aktywnych"} · {len(events)-n} zamkniętych</small></span></span></div></section>')
         content+=card(row_list([i for i in items if i.css!=" closed"],now,"Brak aktywnych incydentów."),cap="Aktywne",count=n)
         content+=card(row_list([i for i in items if i.css==" closed"],now,"Brak zamkniętych incydentów."),cap="Zamknięte",count=len(events)-n)
@@ -1169,7 +1259,7 @@ def page(scheduler,section,csrf,channels):
                  +'<p class="note">Konfiguracja źródeł i sekretów jest przechowywana lokalnie. Politykę oczekiwanego stanu maszyny można zmienić w zakładce Maszyny, '
                  'o ile nie jest ustawiona w pliku konfiguracji.</p>')
     links=nav_links(section,counts)
-    heading='' if section=="dashboard" else f'<h1 class="ptitle">{e(title)}</h1>'
+    heading=f'<h1 class="ptitle">{e(title)}</h1>' if section=="settings" else ''
     return ('<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<meta name="color-scheme" content="dark"><title>{e(title)} · BMS</title><style>{CSS}</style></head><body>'
             f'<header class="top"><a class="brand" href="/" aria-label="BlackServ Monitoring — pulpit">{LOGO}<span class="bt"><b>BlackServ</b><small>Monitoring</small></span></a>'
@@ -1221,7 +1311,9 @@ def install_panel(app,scheduler):
     async def view(request: Request,section="dashboard"):
         if section not in dict(SECTIONS):return PlainTextResponse("Nie znaleziono.",status_code=404,headers=HEADERS)
         if not authorized(request,cfg):return denied()
-        return HTMLResponse(page(scheduler,section,csrf,getattr(app.state,"channels",{})),headers=HEADERS)
+        selected=request.query_params.get("m") if section=="machines" else None
+        if selected is not None and not 0<len(selected)<=200:selected=None
+        return HTMLResponse(page(scheduler,section,csrf,getattr(app.state,"channels",{}),selected),headers=HEADERS)
     @app.post("/machine-policy")
     async def change_policy(request: Request):
         if not authorized(request,cfg):return denied()
@@ -1250,4 +1342,4 @@ def install_panel(app,scheduler):
             scheduler.store.set_expected_state(key,form["expected_state"][0])
         except (ValueError,KeyError):
             return PlainTextResponse("Nieprawidłowe dane.",status_code=400,headers=HEADERS)
-        return RedirectResponse("/machines",status_code=303,headers=HEADERS)
+        return RedirectResponse(item_href("machines",key),status_code=303,headers=HEADERS)
