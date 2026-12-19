@@ -1246,6 +1246,22 @@ def section_head(section,items,configured,strip_html=""):
     return f'<section class="card">{kpi(section,items,configured,strip_html,link=False,title=True)}</section>'
 
 
+def fleet_notice(scheduler,now):
+    """Explicit banner when the fleet-health source cannot deliver a usable snapshot (never shown as OK)."""
+    cfg=scheduler.settings.sentinel
+    try:
+        cur=scheduler.store.current(cfg.source_id,now=now)
+    except KeyError:
+        return ""
+    if cur["state"]==State.OK.value:
+        return ""
+    why=cur["reason"]
+    text=("Hub nie udostępnia listy agentów (np. /api/hosts zwraca 404 po wdrożeniu Sentinel BS PR #13). Stan floty: NIEZNANY. "
+          "Wymagany osobny, autoryzowany kontrakt tylko do odczytu." if why=="sentinel_inventory_unavailable"
+          else f"Brak aktualnego odczytu floty (powód: {REASONS.get(why,why)}). Stan floty: NIEZNANY, nie OK.")
+    return f'<section class="card UNKNOWN"><p class="empty" role="status">{e(text)}</p></section>'
+
+
 def page(scheduler,section,csrf,channels,selected=None):
     now=utc_now()
     settings=scheduler.settings
@@ -1324,8 +1340,9 @@ def page(scheduler,section,csrf,channels,selected=None):
         if not configured["sentinel"]:
             content=section_head("sentinel",items,False)+card('<p class="empty">Źródło Sentinel nie jest skonfigurowane (brak tokenu Hubu tylko do odczytu). Stan agentów: brak danych.</p>')
         else:
-            content=(section_head("sentinel",items,True,'<span class="strip"><span class="sc">BEZ HISTORII</span></span>')
-                     +card(row_list(items,now),cap="Agenci",count=len(items)))
+            content=section_head("sentinel",items,True,'<span class="strip"><span class="sc">BEZ HISTORII</span></span>')
+            content+=fleet_notice(scheduler,now)
+            content+=card(row_list(items,now,"Brak danych o agentach — to nie oznacza, że flota jest sprawna."),cap="Agenci",count=len(items))
     elif section=="automation":
         items=by_section["automation"]
         content=section_head("automation",items,configured["automation"],sect_strip("automation"))

@@ -172,6 +172,14 @@ and an independently authorized fleet inventory endpoint at `/api/hosts`.
 Keep it disabled wherever that inventory contract is unavailable. The guest RAM
 source works independently of the fleet configuration.
 
+**Known dependency (open):** Sentinel BS PR #13 makes `/api/hosts` return 404 by default
+(loopback diagnostics only). No existing Sentinel interface is a compatible BMS contract:
+the MCP endpoint and operator panel use interactive/OAuth-style authentication and expose
+write-capable routes, and the scoped `bms_` token is valid only for the per-host telemetry
+route. Until Sentinel provides a read-only, machine-authenticated fleet inventory, the
+Sentinel section shows "Stan floty: NIEZNANY" (UNKNOWN) with an explicit notice, never OK.
+Do not point `[sentinel]` at an unauthenticated endpoint.
+
 ### 4.5a Guest RAM telemetry (`[guest_telemetry]`, optional)
 
 Scoped Sentinel BS API, separate source and check from `[sentinel]`
