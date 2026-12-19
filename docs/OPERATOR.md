@@ -15,7 +15,7 @@ BMS observes and reports. It is read-only towards the monitored infrastructure.
 |---|---|
 | Probe services over HTTP(S) GET, TCP connect, DNS resolve, TLS handshake | Restart, repair, restore, reconfigure or update anything |
 | Read Proxmox VE inventory, backup jobs, backup archives and tasks via HTTP GET | Run commands on hosts (no SSH, no shell, no subprocess) |
-| Read Sentinel Hub `/healthz` and `/api/hosts` via HTTP GET | Depend on Sentinel, a central proxy or any AI service for basic checks |
+| Read Sentinel Hub `/healthz`, `/api/hosts` and the scoped guest telemetry route via HTTP GET | Depend on Sentinel, a central proxy or any AI service for basic checks |
 | Store samples, incidents and a notification outbox in one SQLite file | Use Redis, queues or additional databases |
 | Send Telegram messages and an external watchdog heartbeat (HTTPS POST) | Report missing data as OK — missing data is UNKNOWN or STALE |
 
@@ -167,26 +167,56 @@ Keys: `source_id`, `origin` (HTTPS), `token_file`, optional `ca_file`,
 health endpoint. A Hub outage makes agent rows UNKNOWN/STALE; it never affects
 service checks or Proxmox data.
 
-Guest memory (optional): `guest_hosts` maps a Proxmox object id to the Sentinel
-`host_id` running inside that guest, and `guest_memory_max_age` (30–3600 s,
-default 180) is the maximum age of a guest measurement. The mapping is explicit;
-BMS never matches guests to agents by name.
+`[sentinel]` monitors fleet health (agent online/heartbeat) through `/healthz`
+and an independently authorized fleet inventory endpoint at `/api/hosts`.
+Keep it disabled wherever that inventory contract is unavailable. The guest RAM
+source works independently of the fleet configuration.
+
+### 4.5a Guest RAM telemetry (`[guest_telemetry]`, optional)
+
+Scoped Sentinel BS API, separate source and check from `[sentinel]`
+(contract: Sentinel BS `docs/BMS_TELEMETRY.md`). For every mapped guest BMS sends
+`GET /api/bms/v1/hosts/{host_id}/telemetry` and nothing else.
+
+Keys: `source_id`, `origin` (bare HTTPS, a verifiable certificate and hostname),
+`token_file`, optional `ca_file`, `interval`, `timeout`, `stale_after`,
+`guest_memory_max_age` (30–3600 s, default 180) and the table `guest_hosts`:
+Proxmox object id -> Sentinel host UUID (lowercase) inside that guest. The mapping
+is explicit and 1:1; BMS never matches guests to agents by name.
+
+- Credential: dedicated opaque bearer `bms_` + 43 base64url characters, scope
+  `bms:telemetry:read`, file mode 0600, outside Git. Another format is refused
+  before any request. It is sent only to the route above and never logged or stored.
+- Use a distinct source ID and a separate credential file. The fleet client
+  rejects a scoped `bms_` bearer before connecting.
+- Transport verifies the certificate chain and hostname against the system trust
+  store or the configured CA file. The client rejects redirects, ignores
+  environment proxies and limits the response to 4 KiB.
+- Response: four flat fields — `memory_total_bytes`, `memory_available_bytes`,
+  `os_name`, `telemetry_updated_at` (null = no data, never 0). The endpoint has no
+  swap, so "Swap gościa" shows no data. An offline host returns its last stored
+  sample; BMS judges it by `telemetry_updated_at` against `guest_memory_max_age`.
+- Outcomes: 200 valid -> stored; 404 (unknown, unlisted, disabled, revoked host) or
+  all-null -> that guest has no data; malformed body -> no data for that guest
+  (check WARNING when others are fine); 401/403 -> polling stops, source UNKNOWN
+  (`guest_telemetry_unauthorized`); network/5xx/redirect on every host -> UNKNOWN.
+  In every non-fresh case the machine shows the labelled Proxmox fallback.
 
 ```toml
-[sentinel]
-# ...
+[guest_telemetry]
+source_id = "example-guest-telemetry"
+origin = "https://telemetry.example.invalid"
+token_file = "credentials/bms-telemetry-token"
+# ca_file = "credentials/telemetry-ca.pem"
 guest_memory_max_age = 180
-[sentinel.guest_hosts]
+[guest_telemetry.guest_hosts]
 "example-env/qemu/101" = "00000000-0000-0000-0000-000000000000"
 ```
 
-BMS reads, from the same `/api/hosts` response (GET only), each host's
-`telemetry.memory_total_bytes` (MemTotal), `telemetry.memory_available_bytes`
-(MemAvailable), `telemetry.os_name` and `telemetry_updated_at`. Swap is read from
-`telemetry.swap_total_bytes` / `telemetry.swap_free_bytes` (SwapTotal / SwapFree)
-when the agent reports them. Sentinel agent 0.1.0 does not report swap, so the
-panel shows "brak danych" for swap until the agent does; the field names are the
-proposed contract for that agent change. See §8 for how the values are used.
+For migration, move `guest_hosts` and `guest_memory_max_age` from `[sentinel]`
+to `[guest_telemetry]`. Legacy mappings retain the labelled Proxmox fallback
+until the scoped source is configured. Existing database schema and history
+are compatible.
 
 ### 4.6 Notifications (optional)
 
@@ -380,8 +410,8 @@ Panel v0.3 layout (server-rendered HTML/CSS and inline SVG, no JavaScript):
   is labelled "RAM (Proxmox, z cache)" / "RAM*" and on its own gives at most
   WARNING, never CRITICAL. LXC and node RAM exclude the cache and use the full
   thresholds.
-- Guest memory (when `[sentinel] guest_hosts` maps the guest): for a Linux
-  guest with a fresh Sentinel measurement (telemetry and Hub snapshot both
+- Guest memory (when `[guest_telemetry] guest_hosts` maps the guest): for a Linux
+  guest with a fresh Sentinel measurement (telemetry sample and BMS poll both
   younger than `guest_memory_max_age`), RAM state uses the memory pressure
   indicator `100 * (1 - MemAvailable / MemTotal)` with the full 80/90 %
   thresholds, so reclaimable page cache is not pressure but low MemAvailable can

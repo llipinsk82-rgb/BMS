@@ -57,6 +57,9 @@ REASONS={"no_observation":"Nie wykonano jeszcze kontroli.","observation_stale":"
          "agent_online":"Agent online.","agent_heartbeat_stale":"Heartbeat agenta jest nieaktualny.",
          "agent_state_unknown":"Nieznany stan agenta.","agent_revoked":"Agent odwołany.","expected_offline":"Planowo wyłączony.",
          "sentinel_inventory_unavailable":"Lista agentów niedostępna.",
+         "guest_telemetry_received":"Telemetria gości odebrana.","guest_telemetry_partial":"Telemetria gości odebrana częściowo.",
+         "guest_telemetry_unauthorized":"Telemetria gości: brak autoryzacji.","guest_telemetry_unavailable":"Telemetria gości niedostępna.",
+         "guest_telemetry_missing":"Telemetria gości: brak danych.",
          "source_contract_error":"Nieprawidłowa odpowiedź źródła.","source_http_error":"Źródło zwróciło błąd HTTP.",
          "source_read_failed":"Odczyt ze źródła nie powiódł się.","source_response_too_large":"Odpowiedź źródła zbyt duża.",
          "backup_catalog_not_permitted":"Token tylko do odczytu nie widzi listy archiwów (wymaga VM.Backup i Datastore.AllocateSpace).",
@@ -418,10 +421,14 @@ def meter(label,value,cached=False):
 
 def guest_agents(scheduler):
     """{object_id: stored agent row or None} for guests mapped to a Sentinel host in the configuration."""
-    cfg=scheduler.settings.sentinel
-    if not cfg or not cfg.guest_hosts:return {}
-    by_host={a["host_id"]:a for a in scheduler.store.agents(cfg.source_id)}
-    return {object_id:by_host.get(host_id) for object_id,host_id in cfg.guest_hosts}
+    cfg=scheduler.settings.guest_telemetry
+    if not cfg:
+        legacy = scheduler.settings.sentinel
+        return dict.fromkeys(object_id for object_id, _ in legacy.guest_hosts) if legacy else {}
+    if not cfg.guest_hosts:
+        return {}
+    by_mapping = {(a.get("object_id"), a["host_id"]): a for a in scheduler.store.agents(cfg.source_id)}
+    return {object_id: by_mapping.get((object_id, host_id)) for object_id, host_id in cfg.guest_hosts}
 
 
 def ram_view(r):
@@ -434,7 +441,7 @@ def get_machines(scheduler,now):
     if not source: return []
     result=[]
     guests=guest_agents(scheduler)
-    max_age=scheduler.settings.sentinel.guest_memory_max_age if scheduler.settings.sentinel else 180
+    max_age=scheduler.settings.guest_telemetry.guest_memory_max_age if scheduler.settings.guest_telemetry else 180
     for row in scheduler.store.inventory(source.source_id):
         configured=source.configured_policy(row["kind"],row["object_id"])
         expected=configured or row["expected_state"]
@@ -1261,7 +1268,7 @@ def page(scheduler,section,csrf,channels,selected=None):
         counts[key]=(len(bad),norm(summary_state(bad)) if bad else "OK")
     counts["events"]=(len(active),norm(summary_state([r["state"] for r in active])) if active else "OK")
     title=dict(SECTIONS)[section]
-    machines_hist=machine_history(scheduler.store,machines,now,scheduler.settings.sentinel.guest_memory_max_age if scheduler.settings.sentinel else 180) if section in ("dashboard","machines") else {}
+    machines_hist=machine_history(scheduler.store,machines,now,scheduler.settings.guest_telemetry.guest_memory_max_age if scheduler.settings.guest_telemetry else 180) if section in ("dashboard","machines") else {}
     sect_strip=lambda key:strip(hourly(section_history(scheduler,key,machines_hist,now),now),dict(SECTIONS)[key],now)
     if section=="dashboard":
         content=dashboard(scheduler,by_section,configured,machines,machines_hist,backups,active,now)
