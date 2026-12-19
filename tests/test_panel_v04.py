@@ -197,3 +197,46 @@ def test_watch_card_value_and_machine_table_use_the_same_reading(tmp_path):
     card=dash[dash.index("hot · Dysk"):]
     card=card[:card.index("</section>")]
     assert ">95%</span>" in card and f"odczyt {hhmm(at)}" in card
+
+
+# ---- summary counts, closed incidents, narrow hero, gap labels (PR #25 follow-up)
+
+def _item(section,key,state,reason):
+    from bms.panel import Item
+    return Item(section,key,key,"plan",state,reason,1.0,[])
+
+
+def test_disabled_plans_are_not_counted_as_successful(tmp_path):
+    from bms.panel import counts_of, kpi
+    items=[_item("backups","a","OK","backup_present"),_item("backups","b","EXPECTED_OFFLINE","backup_disabled"),
+           _item("backups","c","CRITICAL","backup_missed")]
+    assert counts_of(items)=={"OK":1,"CRITICAL":1}
+    html=kpi("backups",items,True,"")
+    assert '>1<small>z 2 w terminie · wyłączone: 1<' in html
+    auto=[_item("automation","a","EXPECTED_OFFLINE","automation_disabled")]
+    assert counts_of(auto)=={}
+    html=kpi("automation",auto,True,"")
+    assert "—<small>wyłączone: 1<" in html and "wykonanych" not in html
+
+
+def test_expected_offline_machines_keep_counting_as_intended(tmp_path):
+    from bms.panel import counts_of
+    assert counts_of([_item("machines","m","EXPECTED_OFFLINE","expected_offline")])=={"OK":1}
+
+
+def test_closed_incident_is_distinct_but_keeps_its_severity(tmp_path):
+    from bms.panel import event_items, row
+    base={"id":1,"check_id":"svc","state":"CRITICAL","reason":"service_unreachable","opened_at":10.0,
+          "suppressed_by":None,"delivery_state":"SENT"}
+    active=row(event_items([dict(base,closed_at=None)])[0],100.0)
+    closed=row(event_items([dict(base,closed_at=50.0)])[0],100.0)
+    assert 'class="row CRITICAL"' in active and 'b CRITICAL' in active
+    assert 'row HISTORY closed' in closed and 'b CRITICAL' not in closed and 'row CRITICAL' not in closed
+    assert "zamknięty · był: Krytyczny" in closed and "Krytyczny" in closed
+
+
+def test_hero_subtitle_wraps_on_narrow_screens_and_gap_label_is_explicit(tmp_path):
+    scheduler,_=build(tmp_path)
+    text=get(scheduler,"/").text
+    assert ".hero .sub{" in text and "white-space:normal" in text.split(".hero .sub{")[1].split("}")[0]
+    assert "LUKA</span>" not in text

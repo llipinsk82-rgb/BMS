@@ -147,7 +147,7 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:13px}.note{font-size:13px;
 .live i{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px rgba(62,207,142,.15)}
 .live.off{color:var(--muted)}.live.off i{background:transparent;border:1.5px dashed var(--muted);box-shadow:none}
 .hero h1.CRITICAL{color:var(--crit)}.hero h1.WARNING{color:var(--warn)}.hero h1.UNKNOWN{color:var(--soft)}
-.hero .sub{font-size:13px;color:var(--muted)}
+.hero .sub{font-size:13px;color:var(--muted);white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 /* KPI rows */
 .kpi{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-top:1px solid var(--line);color:var(--text)}
 .kpi:first-child{border-top:0}a.kpi:hover{background:#13171d;color:var(--text)}
@@ -203,6 +203,8 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:13px}.note{font-size:13px;
 .b.OK{background:var(--ok)}.b.WARNING{background:var(--warn)}.b.CRITICAL{background:var(--crit)}
 .b.UNKNOWN,.b.STALE{background:transparent;color:var(--muted);border:1.5px dashed var(--muted)}
 .b.EXPECTED_OFFLINE,.b.MAINTENANCE{background:transparent;color:var(--dim);border:1.5px solid var(--dim)}
+.b.CLOSED{background:transparent;color:var(--dim);border:1.5px solid var(--dim);font-weight:600}
+.row.closed{opacity:.8}
 .b.GAP{background:transparent;color:var(--muted);border:1.5px dashed var(--dash);font-weight:600}
 .state{font-weight:600}.state.OK{color:var(--ok)}.state.WARNING{color:var(--warn)}.state.CRITICAL{color:var(--crit)}
 .state.UNKNOWN,.state.STALE,.state.MAINTENANCE,.state.EXPECTED_OFFLINE{color:var(--muted)}
@@ -935,6 +937,13 @@ def row(item,now):
     summary=(f'{badge(item.state)}<span class="nb"><span class="name">{e(item.name)}</span>'
              f'<span class="sub">{e(item.kind)} · {sub}</span></span>{ago(item.observed_at,now)}')
     details=''.join(f'<dt>{e(k)}</dt><dd>{v}</dd>' for k,v in item.details)
+    if item.css==" closed":
+        was=LABELS.get(str(item.state),str(item.state))
+        summary=(f'<span class="b CLOSED" role="img" aria-label="Zamknięty (był: {e(was)})" title="Zamknięty (był: {e(was)})">○</span>'
+                 f'<span class="nb"><span class="name">{e(item.name)}</span>'
+                 f'<span class="sub">zamknięty · był: {e(was)} · {sub}</span></span>{ago(item.observed_at,now)}')
+        return (f'<details class="row HISTORY closed" id="{e(item.section)}-{e(item.key)}"><summary>{summary}</summary>'
+                f'<div class="more"><dl>{details}</dl>{item.form}</div></details>')
     return (f'<details class="row {norm(item.state)}{item.css}" id="{e(item.section)}-{e(item.key)}"><summary>{summary}</summary>'
             f'<div class="more"><dl>{details}</dl>{item.form}</div></details>')
 
@@ -1041,10 +1050,23 @@ def attention(items,now,skip_usage_warnings=False):
     return out
 
 
+DISABLED_REASONS=("backup_disabled","automation_disabled")
+
+
+def is_disabled(item):
+    return item.state=="EXPECTED_OFFLINE" and item.reason in DISABLED_REASONS
+
+
+def disabled_count(items):
+    return sum(1 for i in items if not i.informational and is_disabled(i))
+
+
 def counts_of(items):
+    """Bucket counts of monitored objects. A deliberately disabled backup/automation plan
+    has nothing to succeed at, so it is neither a success nor part of the total."""
     counts={}
     for i in items:
-        if i.informational:continue
+        if i.informational or is_disabled(i):continue
         k=bucket(i.state)
         counts[k]=counts.get(k,0)+1
     return counts
@@ -1061,17 +1083,19 @@ def kpi(section,items,configured,strip_html,link=True,title=False):
     if not configured:
         return (f'<{tag} class="kpi"{href}><span class="kl">{name}'
                 f'<span class="big UNKNOWN">—<small>źródło nieskonfigurowane</small></span></span>'
-                f'<span class="strip"><span class="b GAP" role="img" aria-label="Luka monitoringu">⊘</span><span class="sc">LUKA</span></span></{tag}>')
+                f'<span class="strip"><span class="b GAP" role="img" aria-label="Luka monitoringu: źródło nieskonfigurowane, brak odczytu">⊘</span><span class="sc">BRAK ŹRÓDŁA</span></span></{tag}>')
     counts=counts_of(items)
     total=sum(counts.values())
     values=[i.state for i in items if not i.informational]
     level=norm(summary_state(values)) if values else "UNKNOWN"
     ok=counts.get("OK",0)
     word=KPI_WORDS[section] if ok==total else f"z {total} {KPI_WORDS[section]}"
+    off=disabled_count(items)
     if not total:
-        number,word="—","brak obiektów"
+        number,word="—",(f"wyłączone: {off}" if off else "brak obiektów")
     else:
         number=str(ok)
+        if off:word+=f" · wyłączone: {off}"
     return (f'<{tag} class="kpi"{href}><span class="kl">{name}'
             f'<span class="big {level if level!="OK" else ""}">{e(number)}<small>{e(word)}</small></span></span>{strip_html}</{tag}>')
 
