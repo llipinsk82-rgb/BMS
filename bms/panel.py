@@ -169,8 +169,25 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:13px}.note{font-size:13px;
 .wh .lab{font-size:11.5px;color:var(--warn);letter-spacing:.06em;font-weight:600}.CRITICAL .wh .lab{color:var(--crit)}
 .wh .wt{font-size:16px;font-weight:600;overflow-wrap:anywhere}.wh .ws{font-size:12.5px;color:var(--muted)}
 .wv{font-family:var(--mono);font-size:28px;font-weight:600;color:var(--warn);letter-spacing:-.02em;line-height:1.2}.CRITICAL .wv{color:var(--crit)}
-.spark{padding:8px 16px 14px}.spark svg{display:block;max-width:100%;height:auto}
-.axis{display:flex;justify-content:space-between;padding:0 16px 14px;font:11px var(--mono);color:var(--dim)}
+.spark{padding:6px 16px 4px}.spark svg{display:block;max-width:100%;height:auto}
+.axis{display:flex;justify-content:space-between;padding:0 16px 12px;font:11px var(--mono);color:var(--dim)}
+/* dashboard resource cards: equal height per row, one-line meta, graph pinned to the bottom */
+.watchbox{display:flex;flex-direction:column;gap:8px}
+.watchbox>.wcap{margin:0;padding:2px 4px 0;font-size:11.5px;color:var(--muted);letter-spacing:.06em;font-weight:600;text-transform:uppercase}
+.watchbox>.wcap .c{font-family:var(--mono);color:var(--dim);margin-left:6px}
+.watchbox>.wnote{padding:0 4px;font-size:12.5px;color:var(--muted)}
+.watch{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:stretch}
+.watch>.card{display:flex;flex-direction:column}
+.watch>.card .spark{margin-top:auto}
+.wh .ws{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wh .ws.wd{white-space:normal;line-height:1.4}.wh .wt{overflow-wrap:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wh{padding:14px 16px 4px}.wv{font-size:26px}
+@media(min-width:600px){.watch{grid-template-columns:repeat(2,minmax(0,1fr))}.wh .ws.wd{min-height:2.8em}}
+@media(min-width:900px){.watch{grid-template-columns:repeat(3,minmax(0,1fr))}}
+/* source summary: compact strip on wide screens */
+.sumrow{display:flex;flex-direction:column}
+@media(min-width:600px){.sumrow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.sumrow>.kpi:nth-child(2){border-top:0}.sumrow>.kpi:nth-child(even){border-left:1px solid var(--line)}}
+@media(min-width:900px){.sumrow{grid-template-columns:repeat(4,minmax(0,1fr))}.sumrow>.kpi{border-top:0;border-left:1px solid var(--line);padding:12px 14px}.sumrow .sc{display:none}.sumrow>.kpi:first-child{border-left:0}}
 /* usage rows */
 .use{display:flex;flex-direction:column;gap:6px;padding:12px 16px;border-top:1px solid var(--line)}
 .use .ut{display:flex;justify-content:space-between;gap:10px;font-size:13.5px}.use .un{color:var(--soft);overflow-wrap:anywhere}
@@ -267,7 +284,7 @@ footer{color:var(--dim);font-size:12px;padding:8px 4px 0}
  main{padding:8px 20px 32px}
  .dash{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}.dash>.span{grid-column:1/-1}
  .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
- .hero{padding:24px 28px;gap:28px}
+ .hero{padding:14px 24px;gap:24px}.hero>svg{width:96px;height:96px}
  /* compact one-line list rows: name and reason side by side */
  .row>summary,.line{padding:10px 16px}
  .nb{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:16px;align-items:baseline}
@@ -1091,9 +1108,10 @@ def watch_cards(items,machines_by_id,store,now,covered=None):
             trend+=" · brak świeżych danych z gościa, maks. obserwacja"
         elif column=="guest_ram":
             trend+=" · pomiar z gościa (Sentinel)"
+        meta=f'odczyt {hhmm(r["observed_at"])} · próg {threshold:.0f}%'
         cards.append(f'<section class="card {level}"><div class="wh"><div class="wl"><span class="lab">{"KRYTYCZNE" if level=="CRITICAL" else "DO OBSERWACJI"}</span>'
-                     f'<a class="wt" href="{e(item_href("machines",item.key))}" style="color:inherit">{e(item.name)} · {e(label)}</a>'
-                     f'<span class="ws">{e(trend)} · próg {threshold:.0f}%</span></div><span class="wv">{value:.0f}%</span></div>'
+                     f'<a class="wt" href="{e(item_href("machines",item.key))}" style="color:inherit" title="{e(item.name)} · {e(label)}">{e(item.name)} · {e(label)}</a>'
+                     f'<span class="ws">{e(meta)}</span><span class="ws wd" title="{e(trend)}">{e(trend)}</span></div><span class="wv">{value:.0f}%</span></div>'
                      f'<div class="spark">{svg}</div><div class="axis" aria-hidden="true"><span>-24h</span><span>-12h</span><span>teraz</span></div></section>')
     return cards
 
@@ -1219,16 +1237,26 @@ def dashboard(scheduler,by_section,configured,machines,machines_hist,backups,act
         out.append(card(row_list(event_items(active),now),css=" span CRITICAL",cap="Aktywne incydenty",count=len(active)))
     rows="".join(kpi(k,by_section[k],configured[k],strip(hourly(section_history(scheduler,k,machines_hist,now),now),dict(SECTIONS)[k],now))
                  for k in ("machines","backups","services","automation"))
-    out.append(f'<section class="card" aria-label="Podsumowanie źródeł">{rows}</section>')
+    out.append(f'<section class="card sumrow span" aria-label="Podsumowanie źródeł">{rows}</section>')
     machines_by_id={r["object_id"]:r for r in machines}
     covered=set()
-    out+=watch_cards(by_section["machines"],machines_by_id,scheduler.store,now,covered)
+    wcards=watch_cards(by_section["machines"],machines_by_id,scheduler.store,now,covered)
+    tiles=list(wcards)
     if configured["machines"]:
         usage_rows=top_usage(machines,covered=covered)
         if usage_rows:
-            out.append(card(usage_rows,cap="Pozostałe największe zajęcie" if covered else "Największe zajęcie"))
+            tiles.append(card(usage_rows,cap="Pozostałe największe zajęcie" if covered else "Największe zajęcie"))
         elif not covered:
-            out.append(card('<p class="empty">Brak odczytów zajęcia zasobów.</p>',cap="Największe zajęcie"))
+            tiles.append(card('<p class="empty">Brak odczytów zajęcia zasobów.</p>',cap="Największe zajęcie"))
+    if wcards:
+        hosts=len({o for o,_ in covered})
+        n=len(wcards)
+        out.append('<div class="watchbox span"><h2 class="wcap">Zajęcie zasobów od 80%'
+                   f'<span class="c">{n} {plural(n,"odczyt","odczyty","odczytów")} · {hosts} {plural(hosts,"obiekt","obiekty","obiektów")}</span></h2>'
+                   '<p class="wnote">Karta to jeden zasób (CPU, RAM lub dysk). Licznik stanu ogólnego liczy obiekty, więc jeden obiekt może mieć kilka kart.</p>'
+                   '<div class="watch">'+"".join(tiles)+'</div></div>')
+    else:
+        out+=tiles
     gaps=monitoring_gaps(settings,configured,backups,get_automation(scheduler,now))
     if gaps:
         n=len(gaps)

@@ -160,3 +160,40 @@ def test_dashboard_usage_list_does_not_repeat_watch_cards(tmp_path):
     # warm RAM 85 % and hot disk 95 % have watch cards; the list must not show them again
     assert "warm <span>· RAM z cache" not in usage and "hot <span>· dysk" not in usage
     assert text.count("DO OBSERWACJI")==1 and text.count("KRYTYCZNE")==1
+
+
+def _dash_fixture(tmp_path):
+    scheduler,_=build(tmp_path)
+    return get(scheduler,"/").text,get(scheduler,"/machines").text
+
+
+def test_dashboard_resource_cards_share_one_equal_height_grid(tmp_path):
+    text,_=_dash_fixture(tmp_path)
+    box=text[text.index('<div class="watchbox span">'):]
+    grid=box[box.index('<div class="watch">'):]
+    # every resource card (and the usage list) is a tile of one grid, not a loose flex child with its own height
+    assert text.count('<div class="watch">')==1 and grid.count('<section class="card')>=2
+    assert "align-items:stretch" in text and ".watch>.card{display:flex;flex-direction:column}" in text
+    assert 'class="card sumrow span"' in text  # source summary is a compact strip, not a tall side column
+    assert "min-height:2.8em" in text  # two-line meta slot keeps every card of a row the same height
+
+
+def test_dashboard_counter_and_resource_cards_are_labelled_as_different_units(tmp_path):
+    text,_=_dash_fixture(tmp_path)
+    # hero counts objects; cards count resources (warm: RAM 85 %, hot: disk 95 %)
+    assert "1 do obserwacji" in text and "2 odczyty · 2 obiekty" in text
+    assert "jeden obiekt może mieć kilka kart" in text
+
+
+def test_watch_card_value_and_machine_table_use_the_same_reading(tmp_path):
+    scheduler,store=build(tmp_path)
+    dash=get(scheduler,"/").text
+    table=get(scheduler,"/machines").text
+    row=store.inventory("fixture")
+    at=next(r["observed_at"] for r in row if r["object_id"]=="fixture/lxc/802")
+    from bms.panel import hhmm
+    hot=rows_of(table)["fixture/lxc/802"] if "fixture/lxc/802" in rows_of(table) else next(v for k,v in rows_of(table).items() if "802" in k)
+    assert '<span class="mv lv-CRITICAL">95%</span>' in hot
+    card=dash[dash.index("hot · Dysk"):]
+    card=card[:card.index("</section>")]
+    assert ">95%</span>" in card and f"odczyt {hhmm(at)}" in card
