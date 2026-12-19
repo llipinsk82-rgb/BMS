@@ -97,21 +97,103 @@ def send_telegram(token,chat_id,message,timeout,*,transport=_https_post):
         return DeliveryResult("UNCERTAIN")
 
 
-def format_message(row):
+TELEGRAM_LIMIT = 4096
+MESSAGE_TZ = "Europe/London"  # same zone as the panel
+KIND_LABELS = {"qemu":"VM","lxc":"LXC","node":"węzeł","storage":"storage","http":"HTTP","tcp":"TCP","tls":"TLS","dns":"DNS"}
+# Suggested actions are read-only checks for the operator; BMS never repairs anything itself.
+ACTIONS = (("service_","Sprawdź, czy usługa działa i czy port jest osiągalny."),
+           ("probe_","Sprawdź, czy usługa działa i czy port jest osiągalny."),
+           ("http_","Sprawdź odpowiedź endpointu i logi aplikacji."),
+           ("tls_","Sprawdź certyfikat TLS i jego odnowienie."),
+           ("dns_","Sprawdź rekordy DNS."),
+           ("backup_","Sprawdź zadanie kopii w Proxmox i miejsce w magazynie."),
+           ("automation_","Sprawdź historię zadania w Proxmox."),
+           ("agent_","Sprawdź agenta Sentinel na maszynie."),
+           ("usage_","Sprawdź zajęcie zasobu i trend 24 h w panelu."),
+           ("unexpected_machine_state","Sprawdź stan maszyny w Proxmox i oczekiwany stan w panelu."))
+FALLBACK_CAUSE = "Kontrola wykryła problem wymagający sprawdzenia."
+FALLBACK_ACTION = "Sprawdź szczegóły w panelu BMS."
+
+
+def _reason_text(reason):
+    try:
+        from .panel import REASONS
+    except Exception:
+        REASONS = {}
+    text = REASONS.get(reason) if isinstance(reason,str) else None
+    return text or FALLBACK_CAUSE
+
+
+def _action(reason):
+    for prefix,text in ACTIONS:
+        if isinstance(reason,str) and reason.startswith(prefix):
+            return text
+    return FALLBACK_ACTION
+
+
+def _clock(ts, fmt="%d.%m.%Y %H:%M %Z"):
+    from zoneinfo import ZoneInfo
+    try:
+        return datetime.fromtimestamp(ts,ZoneInfo(MESSAGE_TZ)).strftime(fmt)
+    except (TypeError,ValueError,OSError,OverflowError):
+        return "—"
+
+
+def format_duration(seconds):
+    if type(seconds) not in (int,float) or seconds!=seconds or seconds<0:
+        return "nieznany"
+    seconds=int(seconds)
+    if seconds<60:
+        return "< 1 min"
+    days,rest=divmod(seconds,86400)
+    hours,minutes=rest//3600,rest%3600//60
+    if days:
+        return f"{days} d {hours} godz."
+    if hours:
+        return f"{hours} godz. {minutes} min"
+    return f"{minutes} min"
+
+
+def _object_line(row):
+    name=row.get("object_name") or row.get("object_id") or row.get("check_id") or "nieznany"
+    kind=KIND_LABELS.get(row.get("object_kind"))
+    return f"Obiekt: {name} ({kind})" if kind else f"Obiekt: {name}"
+
+
+def _fit(text):
+    return text if len(text)<=TELEGRAM_LIMIT else text[:TELEGRAM_LIMIT-1]+"…"
+
+
+def format_message(row, now=None):
+    """Plain-text Polish message (no parse_mode, so no markup escaping is needed).
+
+    Built only from stored codes and inventory names: never tokens, URLs or raw logs.
+    """
+    now=utc_now() if now is None else now
     incident=f"BMS-{row['incident_id']:06d}"
-    name=row["check_id"]
-    started=datetime.fromtimestamp(row["opened_at"],timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    opened=row.get("opened_at")
+    cause=_reason_text(row.get("reason"))
+    tail=f"Kontrola: {row.get('check_id')} · kod: {row.get('reason')}"
     if row["event"]=="RECOVERY":
-        return f"🟢 BLACKSERV | PRZYWRÓCONO SPRAWNOŚĆ\nKontrola: {name}\nIncydent: {incident}\nOd: {started}"
-    label="KRYTYCZNY" if row["incident_state"]=="CRITICAL" else "OSTRZEŻENIE"
-    descriptions={"http_content_mismatch":"Odpowiedź aplikacji nie spełnia warunku.",
-                  "http_status_mismatch":"Nieoczekiwany kod HTTP.",
-                  "service_unreachable":"Nie można połączyć się z usługą.",
-                  "service_timeout":"Przekroczono czas oczekiwania.",
-                  "tls_expiring":"Certyfikat wymaga uwagi.",
-                  "tls_verification_failed":"Weryfikacja certyfikatu nie powiodła się."}
-    detail=descriptions.get(row["reason"],"Kontrola wykryła problem wymagający sprawdzenia.")
-    return f"🔴 BLACKSERV | {label}\nKontrola: {name}\n{detail}\nKod: {row['reason']}\nOd: {started}\nIncydent: {incident}"
+        closed=row.get("closed_at")
+        span=format_duration(closed-opened) if type(closed) in (int,float) and type(opened) in (int,float) else "nieznany"
+        lines=["🟢 PRZYWRÓCONO · BlackServ",_object_line(row),f"Była przyczyna: {cause}",
+               f"Czas trwania: {span} (od {_clock(opened)} do {_clock(closed,'%H:%M %Z')})",
+               f"Incydent: {incident}","Działanie: brak wymaganych; obserwuj, czy problem nie wraca.",tail]
+        return _fit("\n".join(lines))
+    critical=row.get("incident_state")=="CRITICAL"
+    head="🔴 KRYTYCZNY · BlackServ" if critical else "🟠 OSTRZEŻENIE · BlackServ"
+    span=format_duration(now-opened) if type(opened) in (int,float) else "nieznany"
+    lines=[head,_object_line(row),f"Przyczyna: {cause}",f"Trwa: {span} (od {_clock(opened)})",
+           f"Incydent: {incident}",f"Zalecane: {_action(row.get('reason'))}",tail]
+    return _fit("\n".join(lines))
+
+
+def format_test_message(now=None):
+    """Channel test text. Formatting only: BMS has no live test-send path."""
+    now=utc_now() if now is None else now
+    return "\n".join(["🔵 TEST · BlackServ","Kanał Telegram działa. To wiadomość testowa.",
+                      f"Wysłano: {_clock(now)}","Działanie: brak."])
 
 
 class Outbox:
@@ -127,9 +209,11 @@ class Outbox:
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             rows=db.execute("""SELECT o.*,i.check_id,i.opened_at,i.closed_at,i.state AS incident_state,
-                       i.reason,i.suppressed_by,s.state AS current_state,s.observed_at,c.stale_after
+                       i.reason,i.suppressed_by,s.state AS current_state,s.observed_at,c.stale_after,
+                       c.object_id,inv.name AS object_name,inv.kind AS object_kind
                        FROM notification_outbox o JOIN incidents i ON i.id=o.incident_id
                        JOIN checks c ON c.check_id=i.check_id LEFT JOIN current_state s ON s.check_id=i.check_id
+                       LEFT JOIN inventory inv ON inv.object_id=c.object_id
                        WHERE o.state IN ('PENDING','RETRY','DEFERRED') AND o.next_attempt<=?
                        ORDER BY o.created_at,o.id LIMIT 100""",(now,)).fetchall()
             for raw in rows:
@@ -188,7 +272,7 @@ async def delivery_once(outbox,settings,*,sender=send_telegram,now=None):
     if row is None:
         return "idle"
     try:
-        result=await asyncio.to_thread(sender,token,chat_id,format_message(row),settings.timeout)
+        result=await asyncio.to_thread(sender,token,chat_id,format_message(row,now),settings.timeout)
     except Exception:
         result=DeliveryResult("UNCERTAIN")
     outbox.finish(row,result,utc_now() if now is None else now,settings.max_attempts)

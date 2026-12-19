@@ -37,7 +37,7 @@ def test_delivery_retry_recovery_and_uncertainty(tmp_path):
     assert "KRYTYCZNY" in calls[0] and "123:synthetic_value" not in calls[0]
     store.record("app",Observation(State.OK,"healthy",observed_at=now+32),incident_policy=p)
     assert asyncio.run(delivery_once(outbox,cfg,sender=sender,now=now+33))=="SENT"
-    assert "PRZYWRÓCONO SPRAWNOŚĆ" in calls[-1]
+    assert calls[-1].startswith("🟢 PRZYWRÓCONO")
     assert outbox.channel_status()=={"SENT":2}
 
 
