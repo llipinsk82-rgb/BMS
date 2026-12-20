@@ -188,7 +188,7 @@ def test_every_machine_row_and_dashboard_list_entry_has_a_sparkline(tmp_path):
     scheduler,store=build(tmp_path)
     machines=get(scheduler,"/machines").text
     rows=re.findall(r'<tr class="mr [^"]*" id="machines-[^"]+">(.*?)</tr>',machines,re.S)
-    assert len(rows)==4 and all('<td class="h24"><span class="sp"><svg class="spk"' in r for r in rows)
+    assert len(rows)==4 and all('<td class="h24"><span class="sp" title="' in r and '<svg class="spk"' in r for r in rows)
     storage=[r for r in rows if "Zajęte" in r][0]
     assert 'aria-label="Zajęte ' in storage  # storage uses its own metric
     # a machine without stored history shows the existing no-data style, not an empty gap

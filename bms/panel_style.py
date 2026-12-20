@@ -189,7 +189,8 @@ background:rgba(var(--cr,var(--unk-rgb)),.12);border:1px solid rgba(var(--cr,var
 .flag.WARNING{color:#ffd28a}.flag.CRITICAL{color:#ffb4b4}.flag:hover{color:var(--text);border-color:rgb(var(--cr,var(--unk-rgb)))}
 .flag.more{color:var(--soft);padding-left:13px}
 /* dashboard machine list */
-.line.ml{grid-template-columns:22px minmax(0,1fr) 132px 46px}.line.ml .mv{font-size:13px}
+.line.ml{grid-template-columns:22px minmax(0,1fr) 132px 74px}.line.ml .mv{font-size:13px;display:flex;flex-direction:column;align-items:flex-end;line-height:1.2}
+.line.ml .mv small{font:500 10px Inter,system-ui,sans-serif;letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
 /* the row opened from a link (:target) is highlighted */
 .mtab tr{scroll-margin-top:84px}
 .mtab tr:target{background-color:rgba(var(--link-rgb),.12);box-shadow:inset 0 0 0 1px rgba(var(--link-rgb),.45)}
@@ -296,7 +297,7 @@ RESPONSIVE = """
 }
 /* phone: the machine table becomes one compact block per machine (labels from data-l, no JS) */
 @media(max-width:699px){
- .line.ml{grid-template-columns:22px minmax(0,1fr) 84px 42px}.line.ml .sp svg{max-width:84px}
+ .line.ml{grid-template-columns:22px minmax(0,1fr) 84px 58px}.line.ml .sp svg{max-width:84px}
  .h24 .sp svg{max-width:160px}
  .mtab thead{display:none}.mtab,.mtab tbody{display:block}
  .mtab tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:12px;row-gap:10px;padding:14px 18px;border-top:1px solid var(--line)}

@@ -735,7 +735,7 @@ def sparkline(points,now,level,label,name,compact=False):
         parts.insert(1,f'<rect x="0" y="0" width="{x0}" height="{H}" fill="#1a2028" fill-opacity=".55"></rect>')
         if x0>=(60 if compact else 90) and enough and not compact:
             parts.append(f'<text x="{x0/2:.1f}" y="{H-8}" text-anchor="middle" fill="#7e8896" font-family="Inter, sans-serif" font-size="11">brak danych</text>')
-    if values:
+    if values and (enough or not compact):  # a "no data" sparkline never gets an end marker
         lx,ly=segments[-1][-1]
         parts.append(f'<circle cx="{lx}" cy="{ly}" r="{2.4 if compact else 3.5}" fill="{colour}"></circle>')
     since=history_span(span)
@@ -819,7 +819,7 @@ def attach_sparks(items,machines,history,now):
         label="Zajęte" if item.storage else "CPU"
         value=disk if item.storage else cpu
         svg,_=sparkline(history.get(item.object_id,[]),now,capped(value) if value is not None else "OK",label,item.name,compact=True)
-        item.spark=f'<span class="sp">{svg}</span>'
+        item.spark=f'<span class="sp" title="{label}, ostatnie 24 godziny">{svg}</span>'
 
 
 # ---------------------------------------------------------------- rendering
@@ -1019,7 +1019,7 @@ def machine_list(items):
         sub=e(i.note) if i.note else short_reason(i.reason)
         rows.append(f'<a class="line ml {norm(i.state)}" href="{e(item_href("machines",i.key))}">{badge(i.state)}<span class="nb"><span class="name">{e(i.name)}</span>'
                     f'<span class="sub">{e(i.kind)} · {sub}</span></span>{i.spark}'
-                    f'<span class="mv">{shown}<span class="sr"> {"zajęte" if i.storage else "CPU"}</span></span></a>')
+                    f'<span class="mv"><small>{"zajęte" if i.storage else "CPU"}</small>{shown}</span></a>')
     return card('<div class="list">'+"".join(rows)+'</div>',css=" span",cap="Maszyny",count=len(items))
 
 
@@ -1368,7 +1368,7 @@ def page(scheduler,section,csrf,channels,selected=None):
                 content+='<p class="note" id="szczegoly">Nie znaleziono wybranej maszyny. Wybierz ją z listy.</p>'
             content+=machine_table(items,chosen.key if chosen else None)
         content+=('<p class="note">Wybierz maszynę, aby zobaczyć szczegóły i politykę oczekiwanego stanu. Dla VM dysk to główny system plików (/), '
-                  'gdy agent gościa go raportuje. „—” to brak danych, nie 0%; „n/d” — nie dotyczy. Historia 24 h: jedna kreska na godzinę, szara = brak próbek.</p>')
+                  'gdy agent gościa go raportuje. „—” to brak danych, nie 0%; „n/d” — nie dotyczy. Historia 24 h: wykres to CPU (dla storage: zajęte), pasek poniżej to jedna kreska na godzinę, szara = brak próbek.</p>')
     elif section=="backups":
         items=by_section["backups"]
         content=section_head("backups",items,configured["backups"],sect_strip("backups"))
