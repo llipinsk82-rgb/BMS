@@ -304,3 +304,42 @@ def test_detail_panel_shows_each_resource_and_the_thresholds_once(tmp_path):
     assert p801.count("<dt>RAM (Proxmox, z cache)</dt>")==1 and "Źródło:" not in p801
     storage=_detail_panel(scheduler,"fixture/storage/n1/local")
     assert storage.count('class="rc ')==1 and '<span class="lbl">Zajęte</span>' in storage and ">40%</b>" in storage
+
+
+def _seed_outbox(store,states):
+    now=utc_now()
+    with store.connection() as db:
+        db.execute("PRAGMA foreign_keys=OFF")  # fixture rows only: outbox state is what the panel reads
+        for i,state in enumerate(states,1):
+            db.execute("INSERT INTO notification_outbox(incident_id,event,created_at,state,next_attempt) VALUES(?,?,?,?,?)",(i,"OPEN",now,state,now))
+
+
+def _rows(store):
+    with store.connection() as db:
+        return db.execute("SELECT id,state,attempts FROM notification_outbox ORDER BY id").fetchall()
+
+
+def test_settings_shows_failed_and_uncertain_outbox_counts_read_only(tmp_path):
+    scheduler,store=build(tmp_path)
+    text=get(scheduler,"/settings").text
+    assert "Nieudane powiadomienia" in text and "Dostarczenie niepewne" in text
+    assert re.search(r'Nieudane powiadomienia</span><span class="ob">0</span>',text)
+    _seed_outbox(store,["FAILED","FAILED","UNCERTAIN","SENT"])
+    snap=lambda:[tuple(r) for r in _rows(store)]
+    before=snap()
+    text=get(scheduler,"/settings").text
+    assert re.search(r'Nieudane powiadomienia</span><span class="WARNING ob">2</span>',text)
+    assert re.search(r'Dostarczenie niepewne</span><span class="WARNING ob">1</span>',text)
+    assert "nie będzie ponawiana" in text and "<script" not in text
+    assert before==snap()
+
+
+def test_settings_outbox_read_failure_is_unknown_not_zero(tmp_path,monkeypatch):
+    from bms import panel
+    scheduler,_=build(tmp_path)
+    def boom(self):
+        import sqlite3
+        raise sqlite3.OperationalError("locked")
+    monkeypatch.setattr("bms.delivery.Outbox.channel_status",boom)
+    text=get(scheduler,"/settings").text
+    assert re.search(r'Nieudane powiadomienia</span><span>brak danych</span>',text) and 'ob">0<' not in text

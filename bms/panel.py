@@ -15,6 +15,7 @@ from html import escape
 import ipaddress
 from pathlib import Path
 import secrets
+import sqlite3
 import zlib
 from urllib.parse import parse_qs, quote, urlsplit
 from zoneinfo import ZoneInfo
@@ -1330,6 +1331,16 @@ def fleet_notice(scheduler,now):
     return f'<section class="card UNKNOWN"><p class="empty" role="status">{e(text)}</p></section>'
 
 
+def outbox_problems(scheduler):
+    """Read-only counts of terminal/undecided outbox rows. None = unknown (never 0 on read failure)."""
+    from .delivery import Outbox
+    try:
+        status=Outbox(scheduler.store,scheduler.incident_policies).channel_status()
+    except sqlite3.Error:
+        return {"FAILED":None,"UNCERTAIN":None}
+    return {"FAILED":status.get("FAILED",0),"UNCERTAIN":status.get("UNCERTAIN",0)}
+
+
 def page(scheduler,section,csrf,channels,selected=None):
     now=utc_now()
     settings=scheduler.settings
@@ -1434,8 +1445,16 @@ def page(scheduler,section,csrf,channels,selected=None):
         sources=[(dict(SECTIONS)[k],"skonfigurowane" if configured[k] else "nieskonfigurowane") for k in SOURCES]
         thresholds=[("Obserwacja (bursztyn)",f"od {USAGE_WARNING:.0f}%"),("Krytyczny (czerwień)",f"od {USAGE_CRITICAL:.0f}%"),("Dotyczy","CPU, RAM, dysk, storage")]
         kv=lambda pairs:"".join(f'<div class="kv"><span>{e(k)}</span><span>{e(v)}</span></div>' for k,v in pairs)
+        outbox=outbox_problems(scheduler)
+        def outbox_row(label,n):
+            if n is None:
+                return f'<div class="kv"><span>{e(label)}</span><span>brak danych</span></div>'
+            return f'<div class="kv"><span>{e(label)}</span><span class="{"WARNING ob" if n else "ob"}">{n}</span></div>'
+        notify=(kv(rows)+outbox_row("Nieudane powiadomienia",outbox["FAILED"])+outbox_row("Dostarczenie niepewne",outbox["UNCERTAIN"])
+                +'<p class="note" id="outbox">Nieudane: wysyłka zakończyła się błędem i nie będzie ponawiana. Niepewne: nie wiadomo, czy wiadomość dotarła. '
+                'To tylko licznik. Stare alerty nie są wysyłane ponownie.</p>')
         gaps=monitoring_gaps(settings,configured,backups,get_automation(scheduler,now))
-        content=('<div class="cols">'+card(kv(rows),cap="Powiadomienia")+card(kv(sources),cap="Źródła danych")+card(kv(thresholds),cap="Progi zajęcia zasobów")
+        content=('<div class="cols">'+card(notify,cap="Powiadomienia")+card(kv(sources),cap="Źródła danych")+card(kv(thresholds),cap="Progi zajęcia zasobów")
                  +'</div>'+f'<section class="card" id="luki"><h2 class="cap">Luki monitoringu<span class="c">{len(gaps)}</span></h2>{gap_list(gaps)}</section>'
                  +'<p class="note">Konfiguracja źródeł i sekretów jest przechowywana lokalnie. Politykę oczekiwanego stanu maszyny można zmienić w zakładce Maszyny, '
                  'o ile nie jest ustawiona w pliku konfiguracji.</p>')
