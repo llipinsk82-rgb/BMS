@@ -78,7 +78,7 @@ def test_selected_machine_opens_a_separate_panel_and_neighbours_do_not_change(tm
     text=get(scheduler,"/machines?m=fixture/qemu/803").text
     assert text.count('id="szczegoly"')==1
     panel=re.search(r'<section class="card mdet UNKNOWN" id="szczegoly".*?</section>',text,re.S).group(0)
-    assert ">nopolicy</h2>" in panel and "<dl>" in panel and 'name="csrf"' in panel and "<select" in panel
+    assert ">nopolicy</h2>" in panel and '<dl class="idl">' in panel and 'name="csrf"' in panel and "<select" in panel
     assert 'href="/machines#machines-fixture/qemu/803">Zamknij</a>' in panel
     # the panel is outside the table: rows keep one line each, nothing inside the table expands
     assert text.index('id="szczegoly"')<text.index('<table class="mtab">')

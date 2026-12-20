@@ -261,7 +261,7 @@ def test_vm_ram_91_percent_from_proxmox_is_watch_with_label_not_critical(tmp_pat
     card=re.search(r'<section class="card mdet ([A-Z_]+)" id="szczegoly"(.*?)</section>',detail,re.S)
     assert card.group(1)=="WARNING"
     assert "RAM z cache 91% ≥ 80%" in card.group(2) and "<dt>RAM (Proxmox, z cache)</dt>" in card.group(2)
-    assert 'class="mt lv-WARNING" title="RAM 91.0% (Proxmox, z cache gościa)"><span>RAM*</span>' in card.group(2)
+    assert 'aria-label="RAM z cache 91.0% (Proxmox, z cache gościa); progi 80% i 90%"' in card.group(2) and '<span class="lbl">RAM z cache*</span>' in card.group(2)
 
 
 def test_lxc_and_node_ram_thresholds_unchanged(tmp_path):
@@ -278,4 +278,4 @@ def test_lxc_and_node_ram_thresholds_unchanged(tmp_path):
     for key in ("fixture/lxc/901","fixture/node/n1"):
         text=get(scheduler,"/machines?m="+key).text
         card=re.search(r'<section class="card mdet ([A-Z_]+)" id="szczegoly"(.*?)</section>',text,re.S)
-        assert card.group(1)=="CRITICAL" and "z cache" not in card.group(2) and "<dt>RAM</dt>" in card.group(2)
+        assert card.group(1)=="CRITICAL" and "z cache" not in card.group(2) and '<span class="lbl">RAM</span>' in card.group(2)
