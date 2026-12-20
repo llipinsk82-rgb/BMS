@@ -259,10 +259,10 @@ background:radial-gradient(60% 140% at 0% 50%,rgba(var(--cr),.16),transparent 70
 .watch>.card.WARNING::before,.watch>.card.CRITICAL::before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(80% 90% at 100% 0%,rgba(var(--cr),.1),transparent 70%)}
 .wh{padding:16px 18px 4px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
 .wh .wl{display:flex;flex-direction:column;gap:4px;min-width:0;align-items:flex-start}
-.wh .wt{display:block;font-size:16px;font-weight:600;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:11px 0;margin:-11px 0}
+.wh .wt{display:block;font-size:16px;font-weight:600;line-height:1.4;max-width:100%;white-space:normal;overflow:visible;overflow-wrap:anywhere;padding:11px 0;margin:-11px 0}
 .wh .ws{display:block;font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .wh .ws.wd{white-space:normal;line-height:1.4}
-.wv{font-family:var(--mono);font-size:30px;font-weight:600;color:var(--warn);letter-spacing:-.03em;line-height:1.15}.CRITICAL .wv{color:var(--crit)}
+.wv{flex:none;font-family:var(--mono);font-size:30px;font-weight:600;color:var(--warn);letter-spacing:-.03em;line-height:1.15}.CRITICAL .wv{color:var(--crit)}
 .spark{padding:6px 18px 4px}.spark svg{display:block;width:100%;max-width:100%;height:auto}
 .axis{display:flex;justify-content:space-between;padding:0 18px 14px;font:11px var(--mono);color:var(--dim)}
 .sp-hit{fill:transparent}.sp-hit:hover{fill:rgba(255,255,255,.06)}

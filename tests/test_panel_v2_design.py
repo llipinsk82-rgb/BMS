@@ -243,3 +243,17 @@ def test_entrance_stagger_is_capped_and_bounded():
 def test_row_link_overlay_does_not_hide_sparkline_tooltips_for_mouse_users():
     assert ".mtab .mn a::after{content:\"\";position:absolute;inset:0}" in CSS
     assert "@media(hover:hover) and (pointer:fine){.mtab .sp{position:relative;z-index:1}}" in CSS
+
+
+def test_watch_card_title_wraps_so_the_ram_qualifier_is_never_truncated(tmp_path):
+    """PR #25 requires 'RAM z cache' to stay fully visible: the title wraps to two lines (no nowrap/ellipsis)
+    and the big percentage keeps its width (flex:none) instead of being squeezed or overlapping the title."""
+    rule=re.search(r"\n\.wh \.wt\{([^}]*)\}",CSS).group(1)
+    assert "white-space:normal" in rule and "overflow:visible" in rule and "overflow-wrap:anywhere" in rule
+    assert "nowrap" not in rule and "ellipsis" not in rule and "overflow:hidden" not in rule
+    assert "line-height:1.4" in rule and "padding:11px 0" in rule      # 44 px touch target kept for a one-line title
+    assert re.search(r"\n\.wv\{flex:none;",CSS)
+    scheduler,_=build(tmp_path)
+    text=get(scheduler,"/").text
+    title=re.search(r'<a class="wt"[^>]*>([^<]*RAM[^<]*)</a>',text).group(1)
+    assert title.endswith("· RAM z cache")                              # the qualifier is in the markup, whole
