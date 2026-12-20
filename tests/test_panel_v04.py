@@ -240,3 +240,10 @@ def test_hero_subtitle_wraps_on_narrow_screens_and_gap_label_is_explicit(tmp_pat
     text=get(scheduler,"/").text
     assert ".hero .sub{" in text and "white-space:normal" in text.split(".hero .sub{")[1].split("}")[0]
     assert "LUKA</span>" not in text
+
+
+def test_gap_and_closed_incident_descriptions_wrap_instead_of_ellipsis(tmp_path):
+    scheduler,_=build(tmp_path)
+    css=get(scheduler,"/settings").text
+    rule=css.split(".row.gap .sub,.row.closed .sub{")[1].split("}")[0]
+    assert "white-space:normal" in rule and "overflow:visible" in rule and "text-overflow:clip" in rule
