@@ -155,7 +155,7 @@ def test_high_cache_vm_is_ok_with_guest_pressure_and_separate_proxmox_ram(tmp_pa
     scheduler,_,_=build(tmp_path,vm_ram=.92,hosts=[host(UUID_VM,total=8*GiB,available=6*GiB)])
     state,card=detail(scheduler,VM)
     assert state=="OK"
-    assert "<dt>RAM gościa (presja)</dt><dd>25.0% · dostępne" in card and "MemAvailable" in card
+    assert "<dt>RAM gościa (presja)</dt><dd>Sentinel," in card and "MemAvailable" in card and "dostępne 6.0 GiB z 8.0 GiB" in card and ">25%</b>" in card
     assert "<dt>RAM (Proxmox)</dt><dd>92.0%" in card and "nie wpływa na stan" in card
     assert "zastępczo" not in card
     text=get(scheduler,"/").text
@@ -197,7 +197,7 @@ def test_missing_guest_data_falls_back_to_labelled_proxmox_capped_at_warning(tmp
                         agents_at=now-900 if case=="snapshot_old" else None)
     state,card=detail(scheduler,VM)
     assert state=="WARNING"  # 95 % Proxmox RAM is not confirmed guest pressure
-    assert "<dt>RAM Proxmox (zastępczo)</dt><dd>95.0%" in card and "to nie jest potwierdzona presja pamięci gościa" in card
+    assert "<dt>RAM Proxmox (zastępczo)</dt><dd>" in card and ">95%</b>" in card and "to nie jest potwierdzona presja pamięci gościa" in card
     assert "<dt>RAM gościa</dt><dd>—" in card and "<dt>Swap gościa</dt><dd>—" in card
     assert "RAM gościa (presja)" not in card
     machines=get(scheduler,"/machines").text

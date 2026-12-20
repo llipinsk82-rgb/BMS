@@ -136,14 +136,14 @@ def test_settings_cards_stretch_to_one_height():
 
 
 def test_detail_sparklines_only_for_resources_at_or_above_the_threshold(tmp_path):
-    from bms.panel import detail_trends, get_machines
+    from bms.panel import detail_resources, get_machines
     now=utc_now()
     scheduler,store=build(tmp_path)
     machines={r["object_id"]:r for r in get_machines(scheduler,now)}
-    # RAM 85 % but a single stored sample: the trend grid says so, no sparkline is drawn
-    grid=detail_trends(store,machines["fixture/qemu/801"],now)
-    assert 'class="dgrid"' in grid and 'class="dsp"' not in grid and "Za mało danych" in grid
-    low=detail_trends(store,machines["fixture/storage/n1/local"],now)  # 40 %: below the threshold
+    # RAM 85 % but a single stored sample: the card says so, no sparkline is drawn
+    block=detail_resources(store,machines["fixture/qemu/801"],now)
+    assert 'class="res"' in block and 'class="dsp"' not in block and "Za mało danych" in block
+    low=detail_resources(store,machines["fixture/storage/n1/local"],now)  # 40 %: below the threshold
     assert 'class="dsp"' not in low
 
 
@@ -222,13 +222,13 @@ def test_flag_text_uses_existing_labels_and_falls_back_to_the_state():
     assert flag_text("b",None,"CRITICAL")=="b · Krytyczny"
 
 
-def test_detail_grid_has_trend_ram_source_and_thresholds_but_no_forecast(tmp_path):
+def test_detail_resources_have_trend_ram_note_and_thresholds_but_no_forecast(tmp_path):
     scheduler,_=build(tmp_path)
     text=get(scheduler,"/machines?m=fixture/qemu/801").text
-    grid=re.search(r'<div class="dgrid">(.*?)</div></div>(?=<div class="mf"|<div class="dsp")',text,re.S)
-    assert grid is not None
-    g=grid.group(1)
-    assert "Źródło: Proxmox, z cache gościa" in g and "80% / 90%" in g and "obserwacja od 80%, krytyczny od 90%" in g and "Za mało danych" in g
+    block=re.search(r'<div class="res".*?</p></div>(?=<div class="mf")',text,re.S)
+    assert block is not None
+    g=block.group(0)
+    assert "<dt>RAM (Proxmox, z cache)</dt>" in g and "Progi: obserwacja od 80%, krytyczny od 90%." in g and "Za mało danych" in g
     assert "prognoz" not in text.lower() and "pełny za" not in text
 
 
@@ -259,20 +259,16 @@ def test_watch_card_title_wraps_so_the_ram_qualifier_is_never_truncated(tmp_path
     assert title.endswith("· RAM z cache")                              # the qualifier is in the markup, whole
 
 
-def test_detail_panel_unified_scale_wide_ram_tile_and_short_source(tmp_path):
-    """Presentation polish: the RAM tile (with its source line) and the thresholds tile span the full row, the fallback
-    source text is short, and the key/value grid uses a muted small label + bolder larger value scale."""
+def test_detail_panel_unified_scale_and_resource_cards(tmp_path):
+    """Presentation: one "Zasoby" card per resource (value, meter, trend, absolute figures), identity grid on the shared
+    scale (muted 12.5 px labels, bolder 14 px values), resources wider than identity at desktop widths."""
     scheduler,_=build(tmp_path)
     text=get(scheduler,"/machines?m=fixture/qemu/801").text
-    assert re.search(r'<div class="dc wide"><span class="lbl">RAM[^<]*</span>.*?Źródło:',text,re.S)
-    assert '<div class="dc wide"><span class="lbl">Progi</span>' in text
-    assert '<div class="dc"><span class="lbl">CPU</span>' in text      # plain tiles stay half width
-    from bms.panel import RAM_SOURCE
-    assert len(RAM_SOURCE["proxmox_fallback"])<=45 and "maks. obserwacja" not in RAM_SOURCE["proxmox_fallback"]
-    assert ".dc.wide{grid-column:1/-1}" in CSS and ".dc .lbl{" not in CSS    # tile label uses the shared 11.5 px caption
+    assert '<h3 class="rh">Zasoby</h3>' in text and text.count('class="rc ')==3
+    assert re.search(r'<span class="lbl">RAM z cache\*</span>',text)
     assert re.search(r"\.db dt\{font-size:12\.5px;[^}]*color:var\(--muted\)\}",CSS)
     assert re.search(r"\.db dd\{font-size:14px;[^}]*font-weight:600;color:var\(--text\)\}",CSS)
-    assert ".db{grid-template-columns:300px minmax(0,1fr)" in CSS
+    assert ".db{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)" in CSS and ".dgrid" not in CSS and ".dc" not in CSS
 
 
 def test_hero_flag_link_box_is_44px_while_the_pill_stays_compact():
@@ -281,3 +277,30 @@ def test_hero_flag_link_box_is_44px_while_the_pill_stays_compact():
     pill=re.search(r"\n\.flag::before\{([^}]*)\}",CSS).group(1)
     assert "inset:6px 0" in pill and "z-index:-1" in pill          # visible pill = 44 - 2 x 6 = 32 px
     assert "min-height:32px" not in CSS
+
+
+def _detail_panel(scheduler,key):
+    text=get(scheduler,"/machines?m="+key).text
+    return re.search(r'<section class="card mdet [A-Z_]+" id="szczegoly".*?</section>',text,re.S).group(0)
+
+
+def test_detail_panel_shows_each_resource_and_the_thresholds_once(tmp_path):
+    """De-duplication regression: one value per resource (801: RAM 85 % with cache, CPU/disk from the fixture) and one
+    thresholds line; no PROGI tile / "Progi" row and no CPU/RAM/Dysk rows in the identity key/value grid."""
+    scheduler,_=build(tmp_path)
+    for key in ("fixture/qemu/801","fixture/lxc/802","fixture/qemu/803","fixture/storage/n1/local"):
+        panel=_detail_panel(scheduler,key)
+        values=re.findall(r'<b class="mv[^"]*">(\d+%)</b>',panel)
+        labels=re.findall(r'<span class="lbl">([^<]+)</span>',panel)
+        assert len(labels)==len(set(labels)) and len(values)<=len(labels)          # one card per resource
+        assert panel.count("Progi")==1 and panel.count("obserwacja od 80%, krytyczny od 90%")==1
+        assert "<dt>Progi</dt>" not in panel and 'class="dc' not in panel and 'class="meters"' not in panel
+        ident=re.search(r'<dl class="idl">(.*?)</dl>',panel,re.S).group(1)
+        for gone in ("<dt>CPU</dt>","<dt>RAM","<dt>Dysk</dt>","<dt>Storage</dt>","<dt>Swap"):
+            assert gone not in ident
+        assert "<dt>Identyfikator</dt>" in ident and "<dt>Odczyt</dt>" in ident
+    p801=_detail_panel(scheduler,"fixture/qemu/801")
+    assert p801.count(">85%</b>")==1 and p801.count("Zasoby")==2   # heading + aria-label of the group
+    assert p801.count("<dt>RAM (Proxmox, z cache)</dt>")==1 and "Źródło:" not in p801
+    storage=_detail_panel(scheduler,"fixture/storage/n1/local")
+    assert storage.count('class="rc ')==1 and '<span class="lbl">Zajęte</span>' in storage and ">40%</b>" in storage

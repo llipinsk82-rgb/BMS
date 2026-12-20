@@ -280,10 +280,18 @@ background:radial-gradient(60% 140% at 0% 50%,rgba(var(--cr),.16),transparent 70
 /* key/value grid shares the scale of the left column: 12.5 px muted labels, 14 px bolder values (as .kv rows) */
 .db dt{font-size:12.5px;line-height:22px;color:var(--muted)}.db dd{font-size:14px;line-height:22px;font-weight:600;color:var(--text)}
 .db dd .sub,.db dd .muted{font-weight:400}
-.dgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;grid-auto-flow:dense}.dc.wide{grid-column:1/-1}
-.dc{display:flex;flex-direction:column;gap:3px;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-ctl);background:rgba(255,255,255,.025)}
-.dc .mv{text-align:left;font-size:18px;letter-spacing:-.02em}.dc .sub{font-size:12.5px;color:var(--muted);line-height:1.4}
-.dsp{display:flex;flex-direction:column;gap:12px}.dsp .dsl{font-size:12px;color:var(--muted)}.dsp .dsl b{font-weight:600;color:var(--soft)}
+.rh{margin:0;font-size:11.5px;letter-spacing:.14em;font-weight:600;text-transform:uppercase;color:var(--dim)}
+/* "Zasoby": one card per resource (label + value, meter with ticks, trend, absolute figures, source notes, sparkline) */
+.res{display:flex;flex-direction:column;gap:10px}
+.rc{display:flex;flex-direction:column;gap:6px;min-width:0;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-ctl);background:rgba(255,255,255,.025)}
+.rc.lv-WARNING{border-color:rgba(var(--warn-rgb),.3)}.rc.lv-CRITICAL{border-color:rgba(var(--crit-rgb),.35)}
+.rc .rt{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.rc .rt .mv{font-size:20px;letter-spacing:-.02em}
+.rc .sub{font-size:12.5px;color:var(--muted);line-height:1.4;overflow-wrap:anywhere}.rc .sub.ab{color:var(--soft)}
+.db .rn2{margin:2px 0 0;gap:4px 12px}.db .rn2 dt{font-size:12.5px;line-height:1.4;color:var(--muted)}.db .rn2 dd{font-size:12.5px;line-height:1.4;font-weight:400;color:var(--soft)}
+.db .th{margin:0;font-size:12.5px;color:var(--muted)}
+.rc.none .track{background:repeating-linear-gradient(90deg,var(--track) 0 4px,transparent 4px 7px)}
+.dsp{display:flex;flex-direction:column;gap:8px;margin-top:4px}.dsp .dsl{font-size:12px;color:var(--muted)}.dsp .dsl b{font-weight:600;color:var(--soft)}
 .dsp svg{display:block;width:100%;max-width:460px;height:auto}
 /* service groups */
 .sh{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 18px}
@@ -337,8 +345,9 @@ RESPONSIVE = """
  /* compact one-line list rows: name and reason side by side */
  .row>summary,.line{padding:11px 18px}
  .nb{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:16px;align-items:baseline}
- .more dl,.db dl{grid-template-columns:minmax(110px,max-content) minmax(0,1fr) minmax(110px,max-content) minmax(0,1fr)}
- .db{grid-template-columns:300px minmax(0,1fr);gap:24px}
+ .more dl{grid-template-columns:minmax(110px,max-content) minmax(0,1fr) minmax(110px,max-content) minmax(0,1fr)}
+ .db dl.idl{grid-template-columns:minmax(110px,max-content) minmax(0,1fr)}
+ .db{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:24px}
 }
 """
 

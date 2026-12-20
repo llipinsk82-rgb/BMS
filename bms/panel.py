@@ -434,14 +434,16 @@ GUEST_MEMORY_REASONS={"guest_memory_stale":"dane z gościa są nieaktualne",
     "guest_memory_source_unavailable":"źródło Sentinel jest niedostępne"}
 
 
-def ram_details(mv,m,kind):
-    """Detail rows for RAM: guest pressure, swap and the Proxmox figure, each labelled by source."""
-    proxmox=e(f'{percent(m.get("memory_used_bytes"),m.get("memory_capacity_bytes"))} · {size(m.get("memory_used_bytes"))} z {size(m.get("memory_capacity_bytes"))}')
+def ram_lines(mv,m,kind):
+    """(absolute, notes) for the RAM resource. absolute: 'used z total' text (no percentage: the card shows it once);
+    notes: (label, html) rows explaining where the figure comes from, only when it is not the plain Proxmox reading."""
+    proxmox_abs=f'{size(m.get("memory_used_bytes"))} z {size(m.get("memory_capacity_bytes"))}'
+    proxmox=e(f'{percent(m.get("memory_used_bytes"),m.get("memory_capacity_bytes"))} · {proxmox_abs}')
     with_cache=ram_includes_cache(kind)
     if mv.source=="proxmox":
-        return [("RAM (Proxmox, z cache)" if mv.capped else "RAM",proxmox
-                 +(' <span class="muted">— obejmuje cache gościa; brak odczytu z gościa przez token tylko do odczytu, '
-                   'więc sam RAM daje najwyżej stan obserwacji</span>' if mv.capped else ""))]
+        notes=([("RAM (Proxmox, z cache)",'obejmuje cache gościa; brak odczytu z gościa przez token tylko do odczytu, '
+                 'więc sam RAM daje najwyżej stan obserwacji')] if mv.capped else [])
+        return proxmox_abs,notes
     if mv.source=="guest":
         g=mv.guest
         if g.swap_total is None:
@@ -450,17 +452,16 @@ def ram_details(mv,m,kind):
             swap='<span class="muted">brak swapu w gościu</span>'
         else:
             swap=e(f'{g.swap:.1f}% · {size(g.swap_total-g.swap_free)} z {size(g.swap_total)}')
-        return [("RAM gościa (presja)",e(f'{g.pressure:.1f}% · dostępne {size(g.available)} z {size(g.total)}')
-                 +f' <span class="muted">— Sentinel, 100·(1 − MemAvailable/MemTotal), pomiar {e(when(g.measured_at))}</span>'),
-                ("Swap gościa",swap),
-                ("RAM (Proxmox)",proxmox+(' <span class="muted">— obejmuje cache gościa; tylko informacyjnie, nie wpływa na stan</span>'
-                                          if with_cache else ' <span class="muted">— tylko informacyjnie</span>'))]
+        return (f'dostępne {size(g.available)} z {size(g.total)}',
+                [("RAM gościa (presja)",f'Sentinel, 100·(1 − MemAvailable/MemTotal), pomiar {e(when(g.measured_at))}'),
+                 ("Swap gościa",swap),
+                 ("RAM (Proxmox)",proxmox+(' <span class="muted">— obejmuje cache gościa; tylko informacyjnie, nie wpływa na stan</span>'
+                                           if with_cache else ' <span class="muted">— tylko informacyjnie</span>'))])
     why=GUEST_MEMORY_REASONS.get(mv.guest_reason,"brak świeżych danych z gościa")
-    return [("RAM Proxmox (zastępczo)",proxmox
-             +f' <span class="muted">— {e(why)}; to nie jest potwierdzona presja pamięci gościa'
-             +(' (obejmuje cache gościa, więc najwyżej stan obserwacji)' if mv.capped else '')+'</span>'),
-            ("RAM gościa",f'— <span class="muted">{e(why)}</span>'),
-            ("Swap gościa",'— <span class="muted">brak danych</span>')]
+    return proxmox_abs,[("RAM Proxmox (zastępczo)",f'{e(why)}; to nie jest potwierdzona presja pamięci gościa'
+                         +(' (obejmuje cache gościa, więc najwyżej stan obserwacji)' if mv.capped else '')),
+                        ("RAM gościa",f'— <span class="muted">{e(why)}</span>'),
+                        ("Swap gościa",'— <span class="muted">brak danych</span>')]
 
 
 def machine_items(machines,csrf):
@@ -477,12 +478,7 @@ def machine_items(machines,csrf):
         if guest:
             source="konfiguracja" if r["policy_source"]=="config" else "panel"
             details.append(("Oczekiwany stan",f'{e(LABELS[r["expected_state"]])} <span class="muted">({source})</span>'))
-        details+=[("CPU",e(f"{cpu:.1f}%" if cpu is not None else "—")),
-                  *ram_details(mv,m,r["kind"]),
-                  ("Dysk" if guest or r["kind"]=="node" else "Storage",
-                   e(f'{percent(m.get("filesystem_used_bytes"),m.get("filesystem_capacity_bytes"))} · {size(m.get("filesystem_used_bytes"))} z {size(m.get("filesystem_capacity_bytes"))}')),
-                  ("Progi",e(f"obserwacja od {USAGE_WARNING:.0f}%, krytyczny od {USAGE_CRITICAL:.0f}%")),
-                  ("Czas działania",e(duration(m.get("uptime_seconds")))),("Odczyt",e(when(r["observed_at"])))]
+        details+=[("Czas działania",e(duration(m.get("uptime_seconds")))),("Odczyt",e(when(r["observed_at"])))]
         form=""
         if guest and r["policy_source"]=="config":
             form='<p class="muted small">Polityka ustawiona w konfiguracji BMS; zmiana tylko w pliku konfiguracji.</p>'
@@ -491,7 +487,7 @@ def machine_items(machines,csrf):
             form=(f'<form method="post" action="/machine-policy"><input type="hidden" name="csrf" value="{e(csrf)}">'
                   f'<input type="hidden" name="object_id" value="{e(r["object_id"])}">'
                   f'<select name="expected_state" aria-label="Oczekiwany stan">{options}</select><button>Zapisz politykę</button></form>')
-        metrics=[meter("Zajęte",disk)] if storage else [meter("CPU",cpu),meter("RAM",ram,cached),meter("Dysk",disk)]
+        metrics=[]  # resources live in the detail "Zasoby" block (detail_resources), not in Item.details
         note=usage_note(cpu,ram,disk,storage,cached,mv.label) if r["display_reason"] in ("usage_high","usage_critical") else None
         items.append(Item("machines",r["object_id"],r["name"],KINDS.get(r["kind"],r["kind"]),str(r["display_state"]),
                           r["display_reason"],r["observed_at"],details,metrics,form,note=note,
@@ -919,21 +915,30 @@ def machine_table(items,selected):
               'nie jest to potwierdzona presja pamięci gościa.</p>' if fallback else ""))
 
 
-RAM_SOURCE={"guest":"pomiar z gościa (Sentinel)","proxmox_fallback":"Proxmox zastępczo, brak danych z gościa"}
+def resource_track(label,value,level,cached):
+    title=f"{label} {value:.1f}%"+(" (Proxmox, z cache gościa)" if cached else "")
+    return (f'<span class="track" role="img" aria-label="{e(title)}; progi {USAGE_WARNING:.0f}% i {USAGE_CRITICAL:.0f}%" title="{e(title)}">'
+            f'<i class="lv-{level}" style="--w:{max(0.0,min(100.0,value))/100:.2f}"></i></span>')
 
 
-def detail_trends(store,machine,now):
-    """Trend grid (text from sparkline(), RAM source, thresholds) and 24 h sparklines for resources at or above the watch threshold."""
-    cpu,_,disk=usage(machine["display_metrics"])
+def detail_resources(store,machine,now):
+    """ONE "Zasoby" block: per resource label, value, meter (80/90 ticks), trend text, absolute figures, source notes only
+    for non-default RAM sources, and a 24 h sparkline at or above the watch threshold. Thresholds once, under the block."""
+    m=machine["display_metrics"]
+    cpu,_,disk=usage(m)
     mv=ram_view(machine)
+    disk_abs=f'{size(m.get("filesystem_used_bytes"))} z {size(m.get("filesystem_capacity_bytes"))}'
+    ram_abs,ram_notes=ram_lines(mv,m,machine["kind"])
     if machine["kind"]=="storage":
-        wanted=(("Zajęte","disk",disk,False),)
+        wanted=(("Zajęte","disk",disk,False,disk_abs,[]),)
     else:
-        wanted=(("CPU","cpu",cpu,False),(mv.label,"guest_ram" if mv.source=="guest" else "ram",mv.ram,mv.capped),("Dysk","disk",disk,False))
-    cells=[];sparks=[]
-    for label,column,value,cached in wanted:
+        wanted=(("CPU","cpu",cpu,False,None,[]),(mv.label,"guest_ram" if mv.source=="guest" else "ram",mv.ram,mv.capped,ram_abs,ram_notes),
+                ("Dysk" if machine["kind"] in ("qemu","lxc","node") else "Storage","disk",disk,False,disk_abs,[]))
+    cards=[]
+    for label,column,value,cached,absolute,notes in wanted:
         if value is None:
-            cells.append(f'<div class="dc"><span class="lbl">{e(label)}</span><b class="mv">—</b><span class="sub">Brak danych</span></div>')
+            cards.append(f'<div class="rc none"><div class="rt"><span class="lbl">{e(label)}</span><b class="mv">—</b></div>'
+                         f'<span class="track" role="img" aria-label="{e(label)}: brak danych"></span><span class="sub">Brak danych</span></div>')
             continue
         if column=="guest_ram":
             history=[(h["observed_at"],h["ram"]) for h in store.object_history("guest_memory",now-DAY,machine["object_id"])]
@@ -941,17 +946,17 @@ def detail_trends(store,machine,now):
             history=[(h["observed_at"],h[column]) for h in store.object_history("machines",now-DAY,machine["object_id"])]
         level=capped(value,cached)
         svg,trend=sparkline(history,now,level,label,machine["name"])
-        extra=""
-        if column in ("ram","guest_ram"):
-            source=RAM_SOURCE.get(mv.source,"Proxmox, z cache gościa (maks. obserwacja)" if mv.capped else "Proxmox")
-            extra=f'<span class="sub">Źródło: {e(source)}</span>'
-        tile="dc wide" if extra else "dc"  # the RAM tile carries the source line: it gets the full row
-        cells.append(f'<div class="{tile}"><span class="lbl">{e(label)}</span><b class="mv lv-{level}">{value:.0f}%</b><span class="sub">{e(trend)}</span>{extra}</div>')
+        body=f'<span class="sub">{e(trend)}</span>'
+        if absolute:
+            body+=f'<span class="sub ab">{e(absolute)}</span>'
+        if notes:
+            body+='<dl class="rn2">'+"".join(f'<dt>{e(k)}</dt><dd>{v}</dd>' for k,v in notes)+'</dl>'
         if value>=USAGE_WARNING and not trend.startswith("Za mało danych"):
-            sparks.append(f'<div class="dsl"><b>{e(label)}</b> · {e(trend)}</div>{svg}')
-    cells.append(f'<div class="dc wide"><span class="lbl">Progi</span><b class="mv">{USAGE_WARNING:.0f}% / {USAGE_CRITICAL:.0f}%</b>'
-                 f'<span class="sub">obserwacja od {USAGE_WARNING:.0f}%, krytyczny od {USAGE_CRITICAL:.0f}%</span></div>')
-    return f'<div class="dgrid">{"".join(cells)}</div>'+(f'<div class="dsp">{"".join(sparks)}</div>' if sparks else "")
+            body+=f'<div class="dsp"><div class="dsl"><b>{e(label)}</b> · ostatnie 24 h</div>{svg}</div>'
+        cards.append(f'<div class="rc lv-{level}"><div class="rt"><span class="lbl">{e(label)}{"*" if cached else ""}</span>'
+                     f'<b class="mv lv-{level}">{value:.0f}%</b></div>{resource_track(label,value,level,cached)}{body}</div>')
+    return (f'<div class="res" role="group" aria-label="Zasoby">{"".join(cards)}'
+            f'<p class="th">Progi: obserwacja od {USAGE_WARNING:.0f}%, krytyczny od {USAGE_CRITICAL:.0f}%.</p></div>')
 
 
 def machine_detail(item,now,sparks=""):
@@ -965,9 +970,9 @@ def machine_detail(item,now,sparks=""):
             f'<span class="hp">{badge(item.state)}{pill(pill_kind,LABELS.get(item.state,item.state))}'
             f'<span class="sub">{e(item.kind)} · {sub} · odczyt {ago(item.observed_at,now)}</span></span></span>'
             f'<a class="close" href="{e(row_href(item.key))}">Zamknij</a></div>'
-            f'<div class="db"><div class="dm"><div class="meters">{"".join(item.metrics or ())}</div>{sparks}'
+            f'<div class="db"><div class="dm"><h3 class="rh">Zasoby</h3>{sparks}'
             f'<div class="mf">Ostatnie 24 h {item.strip}</div></div>'
-            f'<div><dl>{details}</dl>{item.form}</div></div></section>')
+            f'<div><dl class="idl">{details}</dl>{item.form}</div></div></section>')
 
 
 def row_href(key):
@@ -1364,7 +1369,7 @@ def page(scheduler,section,csrf,channels,selected=None):
             chosen=next((i for i in items if i.key==selected),None) if selected else None
             if chosen:
                 by_id={r["object_id"]:r for r in machines}
-                content+=machine_detail(chosen,now,detail_trends(scheduler.store,by_id[chosen.object_id],now) if chosen.object_id in by_id else "")
+                content+=machine_detail(chosen,now,detail_resources(scheduler.store,by_id[chosen.object_id],now) if chosen.object_id in by_id else "")
             elif selected:
                 content+='<p class="note" id="szczegoly">Nie znaleziono wybranej maszyny. Wybierz ją z listy.</p>'
             content+=machine_table(items,chosen.key if chosen else None)
