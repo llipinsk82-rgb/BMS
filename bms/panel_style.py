@@ -110,7 +110,7 @@ background:linear-gradient(180deg,rgba(var(--link-rgb),.16),rgba(var(--link-rgb)
 .ico.sm{width:30px;height:30px}.ico.sm svg{width:16px;height:16px}
 /* navigation: pill container, active item = tinted blue gradient pill */
 .top{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:16px 20px;max-width:1100px;margin:0 auto}
-.brand{display:flex;align-items:center;gap:10px;color:var(--text)}.brand:hover{color:var(--text)}
+.brand{display:flex;align-items:center;gap:10px;min-height:44px;color:var(--text)}.brand:hover{color:var(--text)}
 .brand .bt{display:flex;flex-direction:column;line-height:1.15}.brand b{font-weight:600;font-size:15px;letter-spacing:-.01em}
 .brand small{font-size:11.5px;color:var(--muted)}
 .menu{position:relative}
@@ -240,7 +240,7 @@ background:radial-gradient(60% 140% at 0% 50%,rgba(var(--cr),.16),transparent 70
 .watch>.card.WARNING::before,.watch>.card.CRITICAL::before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(80% 90% at 100% 0%,rgba(var(--cr),.1),transparent 70%)}
 .wh{padding:16px 18px 4px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
 .wh .wl{display:flex;flex-direction:column;gap:4px;min-width:0;align-items:flex-start}
-.wh .wt{font-size:16px;font-weight:600;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wh .wt{display:block;font-size:16px;font-weight:600;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:11px 0;margin:-11px 0}
 .wh .ws{display:block;font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .wh .ws.wd{white-space:normal;line-height:1.4}
 .wv{font-family:var(--mono);font-size:30px;font-weight:600;color:var(--warn);letter-spacing:-.03em;line-height:1.15}.CRITICAL .wv{color:var(--crit)}
@@ -259,7 +259,7 @@ background:radial-gradient(60% 140% at 0% 50%,rgba(var(--cr),.16),transparent 70
 .dm .mf{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;font-size:12px;color:var(--dim)}
 .db dl{margin:0}.db form,.db p{margin-top:12px}
 .dsp{display:flex;flex-direction:column;gap:12px}.dsp .dsl{font-size:12px;color:var(--muted)}.dsp .dsl b{font-weight:600;color:var(--soft)}
-.dsp svg{display:block;width:100%;height:auto}
+.dsp svg{display:block;width:100%;max-width:460px;height:auto}
 /* service groups */
 .sh{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 18px}
 .sh .sn{display:flex;align-items:baseline;gap:10px;min-width:0;flex-wrap:wrap}.sh .st{font-weight:600;font-size:15px;overflow-wrap:anywhere}
@@ -291,9 +291,15 @@ RESPONSIVE = """
  .hero{gap:16px;padding:18px}.ringbox{width:104px;height:104px}.rn b,.rn.cu b::before{font-size:28px}.hero h1{font-size:24px}
  .dh{grid-template-columns:34px minmax(0,1fr)}.dh .close{grid-column:1/-1;justify-content:center;margin-top:12px}
 }
+/* tablet: the table keeps a readable name column (type moves into the subtitle, tighter meters and strip) */
+@media(min-width:700px) and (max-width:1019px){
+ .mtab thead th:nth-child(2),.mtab td.mk{display:none}.mtab .kt{display:inline}
+ .mtab .mn{min-width:210px}.mtab th,.mtab td{padding-left:8px;padding-right:8px}
+ .tm{width:56px}.mtab .bars{gap:1px}.mtab .bars i{width:3px}.mtab .strip.sm .bars i{width:3px}
+}
 @media(min-width:900px){
- .menu{display:none}.deskn{display:flex;gap:2px;flex-wrap:wrap;justify-content:flex-end;padding:4px;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:999px}
- .deskn a{min-height:44px;padding:0 15px;font-size:14px;border-radius:999px}
+ .menu{display:none}.deskn{display:flex;gap:0;flex-wrap:nowrap;justify-content:flex-end;min-width:0;padding:4px;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:999px}
+ .deskn a{min-height:44px;padding:0 11px;gap:7px;font-size:13.5px;border-radius:999px;white-space:nowrap}
  main{padding:8px 20px 36px}
  .dash{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}.dash>.span{grid-column:1/-1}
  .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:stretch}

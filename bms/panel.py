@@ -887,7 +887,7 @@ def machine_table(items,selected):
 
 
 def detail_sparks(store,machine,now):
-    """24 h sparklines for the selected machine (only resources that have enough stored history)."""
+    """24 h sparklines for the selected machine: resources at or above the watch threshold with enough stored history."""
     cpu,_,disk=usage(machine["display_metrics"])
     mv=ram_view(machine)
     if machine["kind"]=="storage":
@@ -896,7 +896,7 @@ def detail_sparks(store,machine,now):
         wanted=(("CPU","cpu",cpu,False),(mv.label,"guest_ram" if mv.source=="guest" else "ram",mv.ram,mv.capped),("Dysk","disk",disk,False))
     out=[]
     for label,column,value,cached in wanted:
-        if value is None:continue
+        if value is None or value<USAGE_WARNING:continue  # the axis starts near the 80 % threshold: only resources from there up
         if column=="guest_ram":
             history=[(h["observed_at"],h["ram"]) for h in store.object_history("guest_memory",now-DAY,machine["object_id"])]
         else:

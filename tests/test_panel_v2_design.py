@@ -133,3 +133,17 @@ def test_row_subtitles_wrap_so_disabled_backup_plans_stay_readable():
 
 def test_settings_cards_stretch_to_one_height():
     assert ".cols>.card{height:100%}" in CSS and "grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:stretch" in CSS
+
+
+def test_detail_sparklines_only_for_resources_at_or_above_the_threshold(tmp_path):
+    from bms.panel import detail_sparks, get_machines
+    now=utc_now()
+    scheduler,store=build(tmp_path)
+    machines={r["object_id"]:r for r in get_machines(scheduler,now)}
+    assert detail_sparks(store,machines["fixture/qemu/801"],now)==""  # RAM 85 % but a single stored sample: "za mało danych" is skipped
+    assert detail_sparks(store,machines["fixture/storage/n1/local"],now)==""  # 40 %: below the threshold
+
+
+def test_tablet_table_keeps_a_readable_name_column():
+    block=CSS.split("@media(min-width:700px) and (max-width:1019px){")[1].split("\n}")[0]
+    assert ".mtab .mn{min-width:210px}" in block and "td.mk{display:none}" in block
