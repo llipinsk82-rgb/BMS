@@ -229,6 +229,7 @@ select,button{font:inherit;font-size:14px;background:#161a20;color:var(--text);b
 button{cursor:pointer;border-color:rgba(var(--link-rgb),.35);background:linear-gradient(180deg,rgba(var(--link-rgb),.16),rgba(var(--link-rgb),.06))}button:hover{border-color:var(--link)}
 form{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .kv{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:48px;padding:12px 18px;border-top:1px solid var(--line);font-size:14px}
+.kv span.ob.WARNING{color:var(--warn);font-weight:600}.card .note#outbox{margin:0;padding:10px 18px 14px;border-top:1px solid var(--line)}
 .kv:first-child{border-top:0}.cap+.kv{border-top:1px solid var(--line)}.kv span:first-child{color:var(--muted)}.kv span:last-child{text-align:right;font-weight:500}
 """
 
