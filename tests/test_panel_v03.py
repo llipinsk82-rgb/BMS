@@ -103,8 +103,8 @@ def test_unknown_never_green_anywhere():
     html=strip(hourly([(now-60,"UNKNOWN"),(now-7200,"STALE")],now),"x",now)
     assert 'class="OK"' not in html and html.count('class="UNKNOWN"')==2
     svg=ring({"UNKNOWN":3},3)
-    assert "#3ecf8e" not in svg and ">0</text>" in svg and "3 bez danych" in svg
-    assert "#3ecf8e" not in ring({},0) and ">?</text>" in ring({},0)
+    assert "#3ecf8e" not in svg and "<b>0</b>" in svg and "3 bez danych" in svg and 'class="rg UNKNOWN"' in svg and 'class="rg OK"' not in svg
+    assert "#3ecf8e" not in ring({},0) and "<b>?</b>" in ring({},0) and 'class="rn cu"' not in ring({},0)
 
 
 def test_machine_history_is_stored_and_drawn(tmp_path):
@@ -169,7 +169,7 @@ def test_sparkline_draws_thresholds_and_describes_itself():
     svg,trend=sparkline(points,now,"WARNING","RAM","vm-x")
     assert svg.count('stroke-dasharray="3 4"')==2 and "<polyline" in svg and "<circle" in svg
     assert 'role="img" aria-label="RAM vm-x, historia od 24 h: z 78 do 90 procent"' in svg
-    assert trend=="Rośnie od 24 h" and "<rect" not in svg  # full day: no "no data" area
+    assert trend=="Rośnie od 24 h" and '<rect x="0"' not in svg  # full day: no "no data" hatch area
     empty,trend=sparkline([],now,"WARNING","RAM","vm-x")
     assert "<polyline" not in empty and "Za mało danych" in empty and trend=="Za mało danych"
     assert 'aria-label="RAM vm-x: za mało danych, brak historii"' in empty

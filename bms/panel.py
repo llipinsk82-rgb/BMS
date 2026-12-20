@@ -15,6 +15,7 @@ from html import escape
 import ipaddress
 from pathlib import Path
 import secrets
+import zlib
 from urllib.parse import parse_qs, quote, urlsplit
 from zoneinfo import ZoneInfo
 from fastapi import Request
@@ -148,6 +149,37 @@ def badge(value):
     return f'<span class="b {raw}" role="img" aria-label="{e(LABELS[raw])}" title="{e(LABELS[raw])}">{SYMBOLS[raw]}</span>'
 
 
+# Inline SVG icons (24x24, stroke only, no external assets). Decorative: the state is always in text/aria too.
+ICONS={"machines":'<rect x="3" y="4" width="18" height="6.5" rx="2"></rect><rect x="3" y="13.5" width="18" height="6.5" rx="2"></rect><path d="M7 7.25h.01M7 16.75h.01"></path>',
+       "backups":'<rect x="3" y="4" width="18" height="5" rx="1.5"></rect><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"></path>',
+       "services":'<circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"></path>',
+       "sentinel":'<path d="M12 3l7.5 3v5.5c0 4.5-3.2 8-7.5 9.5-4.3-1.5-7.5-5-7.5-9.5V6z"></path><path d="M9 12l2 2 4-4"></path>',
+       "automation":'<circle cx="12" cy="12" r="8.5"></circle><path d="M12 7.5V12l3 2"></path>',
+       "lxc":'<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"></path><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"></path>',
+       "vm":'<rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path>',
+       "host":'<rect x="4" y="3" width="16" height="18" rx="2"></rect><path d="M8 7h8M8 11h8M8 15h3"></path>',
+       "storage":'<ellipse cx="12" cy="6" rx="8" ry="3"></ellipse><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"></path>'}
+KIND_ICON={"LXC":"lxc","VM":"vm","Węzeł":"host","Storage":"storage"}
+
+
+def icon(name,level="",small=False):
+    paths=ICONS.get(name)
+    if not paths:return ""
+    tone=f" {level}" if level in ("WARNING","CRITICAL","UNKNOWN","STALE") else ""
+    return (f'<span class="ico{" sm" if small else ""}{tone}" aria-hidden="true">'
+            f'<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths}</svg></span>')
+
+
+PILL_KINDS=("OK","WARNING","CRITICAL","UNKNOWN","STALE","CLOSED","DISABLED","GAP")
+
+
+def pill(kind,label,spoken=None):
+    """Shared status pill (dot + label). The label carries the meaning; colour only tints it."""
+    assert kind in PILL_KINDS
+    extra=f' role="img" aria-label="{e(spoken)}"' if spoken else ""
+    return f'<span class="pill {kind}"{extra}><i></i>{e(label)}</span>'
+
+
 def when(value):
     try:
         if value is None: return "—"
@@ -245,7 +277,7 @@ def meter(label,value,cached=False):
     title=f"{label} {value:.1f}%"+(" (Proxmox, z cache gościa)" if cached else "")
     label=label+"*" if cached else label
     return (f'<span class="mt lv-{level}" title="{e(title)}"><span>{e(label)}</span>'
-            f'<span class="track"><i class="lv-{level}" style="width:{value:.0f}%"></i></span><span class="mv lv-{level}">{value:.0f}%</span></span>')
+            f'<span class="track"><i class="lv-{level}" style="--w:{value/100:.2f}"></i></span><span class="mv lv-{level}">{value:.0f}%</span></span>')
 
 
 # ---------------------------------------------------------------- data
@@ -472,7 +504,8 @@ def backup_items(backups,guest_names):
     for r in backups:
         vmid=r.get("vmid")
         guest=guest_names.get(str(vmid))
-        details=[("Stan",state(r["state"])),("Powód",reason(r.get("reason"))),
+        off=pill("DISABLED","wyłączony") if r.get("reason")=="backup_disabled" else ""
+        details=[("Stan",state(r["state"])+(" "+off if off else "")),("Powód",reason(r.get("reason"))),
                  ("Maszyna",e(f'{guest} ({vmid})' if guest else vmid)),
                  ("Zadanie",e(LABELS.get(r.get("job_outcome"),r.get("job_outcome")))),
                  ("Archiwum",e(LABELS.get(r.get("archive"),r.get("archive")))
@@ -519,7 +552,8 @@ def automation_items(automation):
             name=f'vzdump bez harmonogramu ({r.get("runs_seen")} w historii)'
         else:
             name=f'vzdump {r["plan_id"]} / {r["vmid"]}'
-        details=[("Stan",state(r["display_state"])),("Powód",reason(r["display_reason"])),("Harmonogram",e(r.get("schedule"))),
+        off=pill("DISABLED","wyłączony") if r["display_reason"]=="automation_disabled" else ""
+        details=[("Stan",state(r["display_state"])+(" "+off if off else "")),("Powód",reason(r["display_reason"])),("Harmonogram",e(r.get("schedule"))),
                  ("Termin",e(when(r.get("due_at")))),("Ostatni przebieg",e(when(r.get("last_run_at")))),
                  ("Wynik",e(r.get("last_run_status"))),("Odczyt",e(when(r["observed_at"])))]
         if external:
@@ -538,7 +572,7 @@ def event_items(events):
     items=[]
     for r in events:
         closed=r["closed_at"] is not None
-        details=[("Stan",state(r["state"])+(' <span class="muted">(zamknięty)</span>' if closed else "")),
+        details=[("Stan",state(r["state"])+(" "+pill("CLOSED","zamknięty") if closed else "")),
                  ("Powód",reason(r["reason"])),("Otwarty",e(when(r["opened_at"]))),("Zamknięty",e(when(r["closed_at"]))),
                  ("Wpływ",e(r["suppressed_by"] or "—")),("Powiadomienie",e(r["delivery_state"]))]
         items.append(Item("events",str(r["id"]),f'BMS-{r["id"]:06d} · {r["check_id"]}',"zamknięty" if closed else "aktywny",
@@ -653,20 +687,27 @@ def section_history(scheduler,section,machines_hist,now):
 
 
 def sparkline(points,now,level,label,name):
-    """24 h line of one metric with dashed 80 % / 90 % lines. points: [(observed_at, percent)]."""
+    """24 h line of one metric with dashed 80 % / 90 % lines. points: [(observed_at, percent)].
+    v2: gradient area, round caps, markers on hours >= 80 %, one transparent hit area per hour with a native tooltip."""
     W,H,N=318,84,96
     start=now-DAY
     sums=[[0.0,0] for _ in range(N)]
+    hours=[[0.0,0] for _ in range(24)]
     for at,value in points:
         if value is not None and start<=at<=now:
             b=sums[min(N-1,int((at-start)/(DAY/N)))]
             b[0]+=value;b[1]+=1
+            h=hours[min(23,int((at-start)//HOUR))]
+            h[0]+=value;h[1]+=1
     avg=[s/n if n else None for s,n in sums]
     values=[v for v in avg if v is not None]
     lo=max(0,int((min(values+[USAGE_WARNING])-8)//10*10)) if values else 70
     y=lambda v:round(H-(max(lo,min(100,v))-lo)/(100-lo)*H,1)
-    colour="#ff6b6b" if level=="CRITICAL" else "#f5a524"
-    parts=[f'<line x1="0" x2="{W}" y1="{y(USAGE_WARNING)}" y2="{y(USAGE_WARNING)}" stroke="#f5a524" stroke-opacity=".45" stroke-dasharray="3 4"></line>',
+    colour={"CRITICAL":"#ff6b6b","WARNING":"#f5a524"}.get(level,"#9ec5ff")
+    uid="sg"+format(zlib.crc32(f"{label}|{name}".encode()),"08x")
+    parts=[f'<defs><linearGradient id="{uid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="{colour}" stop-opacity=".34"></stop>'
+           f'<stop offset="1" stop-color="{colour}" stop-opacity="0"></stop></linearGradient></defs>',
+           f'<line x1="0" x2="{W}" y1="{y(USAGE_WARNING)}" y2="{y(USAGE_WARNING)}" stroke="#f5a524" stroke-opacity=".45" stroke-dasharray="3 4"></line>',
            f'<line x1="0" x2="{W}" y1="{y(USAGE_CRITICAL)}" y2="{y(USAGE_CRITICAL)}" stroke="#ff6b6b" stroke-opacity=".45" stroke-dasharray="3 4"></line>']
     # Consecutive readings are joined; a gap of more than 2 h without samples breaks the line.
     segments=[];current=[];last=None
@@ -679,8 +720,8 @@ def sparkline(points,now,level,label,name):
     for seg in segments:
         pts=" ".join(f"{x},{yy}" for x,yy in seg)
         if len(seg)>1:
-            parts.append(f'<polygon points="{seg[0][0]},{H} {pts} {seg[-1][0]},{H}" fill="{colour}" fill-opacity=".10"></polygon>')
-            parts.append(f'<polyline points="{pts}" fill="none" stroke="{colour}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>')
+            parts.append(f'<polygon class="ar" points="{seg[0][0]},{H} {pts} {seg[-1][0]},{H}" fill="url(#{uid})"></polygon>')
+            parts.append(f'<polyline class="ln" pathLength="1" points="{pts}" fill="none" stroke="{colour}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>')
     # How much history there really is: from the first stored reading in the window to now.
     first=min((at for at,value in points if value is not None and start<=at<=now),default=None)
     span=now-first if first is not None else 0
@@ -688,9 +729,9 @@ def sparkline(points,now,level,label,name):
     if first is not None and span<DAY-HOUR:
         # Before the first reading there is no data: hatch it, never draw it as part of the line.
         x0=round(max(0.0,(first-start)/DAY*W),1)
-        parts.insert(0,f'<rect x="0" y="0" width="{x0}" height="{H}" fill="#1a2028" fill-opacity=".55"></rect>')
+        parts.insert(1,f'<rect x="0" y="0" width="{x0}" height="{H}" fill="#1a2028" fill-opacity=".55"></rect>')
         if x0>=90 and enough:
-            parts.append(f'<text x="{x0/2:.1f}" y="{H-8}" text-anchor="middle" fill="#6b7482" font-family="Inter, sans-serif" font-size="11">brak danych</text>')
+            parts.append(f'<text x="{x0/2:.1f}" y="{H-8}" text-anchor="middle" fill="#7e8896" font-family="Inter, sans-serif" font-size="11">brak danych</text>')
     if values:
         lx,ly=segments[-1][-1]
         parts.append(f'<circle cx="{lx}" cy="{ly}" r="3.5" fill="{colour}"></circle>')
@@ -701,6 +742,14 @@ def sparkline(points,now,level,label,name):
         spoken=f"{label} {name}: za mało danych"+(f", historia {since}" if first is not None else ", brak historii")
         trend=text
     else:
+        # Hours at or above the warning threshold are marked, then one hit area per hour carries the tooltip.
+        for i,(total,n) in enumerate(hours):
+            if n and total/n>=USAGE_WARNING:
+                mark="#ff6b6b" if total/n>=USAGE_CRITICAL else "#f5a524"
+                parts.append(f'<circle cx="{(i+.5)/24*W:.1f}" cy="{y(total/n)}" r="2.6" fill="{mark}" stroke="#111419" stroke-width="1"></circle>')
+        for i,(total,n) in enumerate(hours):
+            tip=f"{24-i} h temu · "+(f"{total/n:.0f}%" if n else "brak danych")
+            parts.append(f'<rect class="sp-hit" x="{i/24*W:.1f}" y="0" width="{W/24:.1f}" height="{H}" fill="transparent"><title>{e(tip)}</title></rect>')
         spoken=f"{label} {name}, historia {since}: z {values[0]:.0f} do {values[-1]:.0f} procent"
         delta=values[-1]-values[0]
         trend=("Rośnie" if delta>=3 else "Spada" if delta<=-3 else "Stabilnie")+f" {since}"
@@ -718,28 +767,26 @@ def history_span(seconds):
 
 
 def ring(counts,total):
-    """Status ring: OK / watch / critical / no-data arcs, the OK count in the middle."""
-    C=2*3.14159265*56
-    order=(("OK","#3ecf8e"),("WARNING","#f5a524"),("CRITICAL","#ff6b6b"),("UNKNOWN","#5b6573"))
-    parts=['<circle cx="64" cy="64" r="56" fill="none" stroke="#1a2028" stroke-width="9"></circle>']
-    present=[(k,c) for k,c in order if counts.get(k)]
-    offset=0.0
-    for key,colour in present:
-        length=counts[key]/total*C
-        if len(present)==1:
-            parts.append(f'<circle cx="64" cy="64" r="56" fill="none" stroke="{colour}" stroke-width="9" transform="rotate(-90 64 64)"></circle>')
-        else:
-            dash=max(length-3,.1)
-            parts.append(f'<circle cx="64" cy="64" r="56" fill="none" stroke="{colour}" stroke-width="9" stroke-linecap="round" '
-                         f'stroke-dasharray="{dash:.1f} {C-dash:.1f}" stroke-dashoffset="{-offset:.1f}" transform="rotate(-90 64 64)"></circle>')
-        offset+=length
+    """Status ring. One circle per colour with pathLength=100: the arcs are stacked cumulatively (longest first),
+    so every arc is a plain dash from 12 o'clock and the draw-in animates stroke-dashoffset only (CSS).
+    The centre shows the OK count; in browsers with @property it counts up, elsewhere it is the static final number."""
+    parts=['<circle class="rg t" cx="64" cy="64" r="56" transform="rotate(-90 64 64)"></circle>']
+    run=0.0
+    cumulative=[]
+    for key in ("OK","WARNING","CRITICAL","UNKNOWN"):
+        if counts.get(key):
+            run+=counts[key]/total*100
+            cumulative.append((key,min(run,100.0)))
+    for key,end in reversed(cumulative):
+        parts.append(f'<circle class="rg {key}" cx="64" cy="64" r="56" pathLength="100" stroke-dasharray="{end:.2f} 100" '
+                     f'style="--c:{end:.2f}" transform="rotate(-90 64 64)"></circle>')
     ok=counts.get("OK",0)
     middle=str(ok) if total else "?"
     spoken=(f'{ok} z {total} obiektów sprawnych, {counts.get("WARNING",0)} do obserwacji, '
             f'{counts.get("CRITICAL",0)} krytycznych, {counts.get("UNKNOWN",0)} bez danych') if total else "Brak monitorowanych obiektów: brak danych"
-    return (f'<svg width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="{e(spoken)}">'+"".join(parts)+
-            f'<text x="64" y="62" text-anchor="middle" fill="#eceff3" font-family="JetBrains Mono, monospace" font-size="30" font-weight="600">{middle}</text>'
-            f'<text x="64" y="84" text-anchor="middle" fill="#8a94a3" font-family="Inter, sans-serif" font-size="12">z {total} OK</text></svg>')
+    centre=(f'<span class="rn cu" aria-hidden="true" style="--t:{ok}"><b>{middle}</b><small>z {total} OK</small></span>' if total else
+            f'<span class="rn" aria-hidden="true"><b>{middle}</b><small>z {total} OK</small></span>')
+    return (f'<div class="ringbox"><svg width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="{e(spoken)}">'+"".join(parts)+f'</svg>{centre}</div>')
 
 
 # ---------------------------------------------------------------- rendering
@@ -786,7 +833,7 @@ def cell_meter(label,value,cached=False):
     level=capped(value,cached)
     title=f"{label} {value:.1f}%"+(" (Proxmox, z cache gościa)" if cached else "")
     return (f'<span class="tm lv-{level}" title="{e(title)}"><span class="mv lv-{level}">{value:.0f}%{"*" if cached else ""}</span>'
-            f'<span class="track"><i class="lv-{level}" style="width:{value:.0f}%"></i></span></span>')
+            f'<span class="track"><i class="lv-{level}" style="--w:{value/100:.2f}"></i></span></span>')
 
 
 NOT_APPLICABLE='<span class="na" title="nie dotyczy">n/d</span>'
@@ -801,12 +848,27 @@ def machine_row(item,selected):
            [cell_meter("CPU",cpu),cell_meter("RAM",ram,item.ram_cached),cell_meter("Dysk",disk)])
     labels=("CPU","RAM*" if item.ram_cached else "RAM","Zajęte" if item.storage else "Dysk")
     return (f'<tr class="mr {norm(item.state)}{" sel" if sel else ""}" id="machines-{e(item.key)}">'
-            f'<th scope="row" class="mn"><a href="{e(item_href("machines",item.key))}"{current}>{e(item.name)}</a>'
-            f'<span class="sub"><span class="kt">{e(item.kind)} · </span>{sub}</span></th>'
+            f'<th scope="row" class="mn"><span class="mnw">{icon(KIND_ICON.get(item.kind,"host"),norm(item.state),small=True)}<span><a href="{e(item_href("machines",item.key))}"{current}>{e(item.name)}</a>'
+            f'<span class="sub"><span class="kt">{e(item.kind)} · </span>{sub}</span></span></span></th>'
             f'<td class="mk">{e(item.kind)}</td>'
             f'<td class="ms">{badge(item.state)}{state(item.state)}</td>'
             +"".join(f'<td data-l="{e(l)}">{c}</td>' for l,c in zip(labels,cells))
             +f'<td class="h24">{item.strip}</td></tr>')
+
+
+WATCH_QUIET=("OK","EXPECTED_OFFLINE","MAINTENANCE")
+
+
+def machine_filter(items):
+    """'Wszystkie / Do obserwacji': two radio inputs + :has() in CSS. Purely a view toggle: no form, no URL change, no script.
+    Browsers without :has() never show the control (the rule is inside @supports) and keep the full list."""
+    watched=sum(1 for i in items if i.state not in WATCH_QUIET)
+    bar=('<div class="filter" role="group" aria-label="Filtr listy maszyn">'
+         f'<input class="sr" type="radio" name="mf" id="f-all" checked><label for="f-all">Wszystkie <b>{len(items)}</b></label>'
+         f'<input class="sr" type="radio" name="mf" id="f-warn"><label for="f-warn">Do obserwacji <b>{watched}</b></label></div>')
+    none=('<section class="card fempty"><p class="empty">Brak maszyn do obserwacji: wszystkie są sprawne lub w stanie zamierzonym.</p></section>'
+          if not watched else "")
+    return bar,none
 
 
 def machine_table(items,selected):
@@ -816,22 +878,47 @@ def machine_table(items,selected):
     body="".join(machine_row(i,selected) for i in items)
     cached=any(i.ram_cached for i in items)
     fallback=any(i.ram_fallback for i in items)
-    return (f'<section class="card" aria-label="Lista maszyn"><table class="mtab"><caption class="sr">Maszyny: stan, zajęcie zasobów i historia 24 h</caption>'
-            f'{head}<tbody>{body}</tbody></table></section>'
+    bar,none=machine_filter(items)
+    return (f'<div class="wrap">{bar}<section class="card" aria-label="Lista maszyn"><table class="mtab"><caption class="sr">Maszyny: stan, zajęcie zasobów i historia 24 h</caption>'
+            f'{head}<tbody>{body}</tbody></table></section>{none}</div>'
             +('<p class="note">* RAM VM z Proxmox obejmuje cache gościa; sam RAM daje najwyżej stan obserwacji.</p>' if cached else "")
             +('<p class="note">Gdy brak świeżego pomiaru z gościa (Sentinel), kolumna RAM pokazuje wartość Proxmox zastępczo — '
               'nie jest to potwierdzona presja pamięci gościa.</p>' if fallback else ""))
 
 
-def machine_detail(item,now):
+def detail_sparks(store,machine,now):
+    """24 h sparklines for the selected machine (only resources that have enough stored history)."""
+    cpu,_,disk=usage(machine["display_metrics"])
+    mv=ram_view(machine)
+    if machine["kind"]=="storage":
+        wanted=(("Zajęte","disk",disk,False),)
+    else:
+        wanted=(("CPU","cpu",cpu,False),(mv.label,"guest_ram" if mv.source=="guest" else "ram",mv.ram,mv.capped),("Dysk","disk",disk,False))
+    out=[]
+    for label,column,value,cached in wanted:
+        if value is None:continue
+        if column=="guest_ram":
+            history=[(h["observed_at"],h["ram"]) for h in store.object_history("guest_memory",now-DAY,machine["object_id"])]
+        else:
+            history=[(h["observed_at"],h[column]) for h in store.object_history("machines",now-DAY,machine["object_id"])]
+        svg,trend=sparkline(history,now,capped(value,cached),label,machine["name"])
+        if trend.startswith("Za mało danych"):continue
+        out.append(f'<div class="dsl"><b>{e(label)}</b> · {e(trend)}</div>{svg}')
+    return f'<div class="dsp">{"".join(out)}</div>' if out else ""
+
+
+def machine_detail(item,now,sparks=""):
     """Separate panel for the selected machine: details, meters and the policy form."""
     sub=e(item.note) if item.note else short_reason(item.reason)
     details=''.join(f'<dt>{e(k)}</dt><dd>{v}</dd>' for k,v in item.details)
-    return (f'<section class="card mdet {norm(item.state)}" id="szczegoly" aria-labelledby="mdet-h">'
-            f'<div class="dh">{badge(item.state)}<span class="nb2"><h2 id="mdet-h">{e(item.name)}</h2>'
-            f'<span class="sub">{e(item.kind)} · {sub} · odczyt {ago(item.observed_at,now)}</span></span>'
+    level=norm(item.state)
+    pill_kind=level if level in PILL_KINDS else "DISABLED"
+    return (f'<section class="card mdet {level}" id="szczegoly" aria-labelledby="mdet-h">'
+            f'<div class="dh">{icon(KIND_ICON.get(item.kind,"host"),level)}<span class="nb2"><h2 id="mdet-h">{e(item.name)}</h2>'
+            f'<span class="hp">{badge(item.state)}{pill(pill_kind,LABELS.get(item.state,item.state))}'
+            f'<span class="sub">{e(item.kind)} · {sub} · odczyt {ago(item.observed_at,now)}</span></span></span>'
             f'<a class="close" href="/machines#machines-{e(item.key)}">Zamknij</a></div>'
-            f'<div class="db"><div class="dm"><div class="meters">{"".join(item.metrics or ())}</div>'
+            f'<div class="db"><div class="dm"><div class="meters">{"".join(item.metrics or ())}</div>{sparks}'
             f'<div class="mf">Ostatnie 24 h {item.strip}</div></div>'
             f'<div><dl>{details}</dl>{item.form}</div></div></section>')
 
@@ -887,15 +974,18 @@ def counts_of(items):
 KPI_WORDS={"machines":"sprawnych","backups":"w terminie","services":"odpowiada","automation":"wykonanych","sentinel":"online"}
 
 
+PILL_LABEL={"OK":"Sprawny","WARNING":"Ostrzeżenie","CRITICAL":"Krytyczny","UNKNOWN":"Brak danych","STALE":"Brak danych"}
+
+
 def kpi(section,items,configured,strip_html,link=True,title=False):
     label=dict(SECTIONS)[section]
     tag,href=("a",f' href="/{section}"') if link else ("div","")
     # On a section's own page the label is the page title (h1), not a repeated small caption.
     name=f'<h1 class="ph">{e(label)}</h1>' if title else f'<span class="kn">{e(label)}</span>'
     if not configured:
-        return (f'<{tag} class="kpi"{href}><span class="kl">{name}'
+        return (f'<{tag} class="kpi"{href}>{icon(section,"UNKNOWN")}<span class="kl">{name}'
                 f'<span class="big UNKNOWN">—<small>źródło nieskonfigurowane</small></span></span>'
-                f'<span class="strip"><span class="b GAP" role="img" aria-label="Luka monitoringu: źródło nieskonfigurowane, brak odczytu">⊘</span><span class="sc">BRAK ŹRÓDŁA</span></span></{tag}>')
+                f'{pill("GAP","BRAK ŹRÓDŁA","Luka monitoringu: źródło nieskonfigurowane, brak odczytu")}<span class="fn">brak odczytu</span></{tag}>')
     counts=counts_of(items)
     total=sum(counts.values())
     values=[i.state for i in items if not i.informational]
@@ -905,11 +995,16 @@ def kpi(section,items,configured,strip_html,link=True,title=False):
     off=disabled_count(items)
     if not total:
         number,word="—",(f"wyłączone: {off}" if off else "brak obiektów")
+        status=pill("DISABLED","Wyłączone") if off else pill("UNKNOWN",PILL_LABEL["UNKNOWN"])
+        level="UNKNOWN"
     else:
         number=str(ok)
         if off:word+=f" · wyłączone: {off}"
-    return (f'<{tag} class="kpi"{href}><span class="kl">{name}'
-            f'<span class="big {level if level!="OK" else ""}">{e(number)}<small>{e(word)}</small></span></span>{strip_html}</{tag}>')
+        status=pill(level,PILL_LABEL[level])
+    seen=oldest(i.observed_at for i in items if not i.informational)
+    foot=f'<span class="fn">odczyt {e(hhmm(seen))}</span>' if seen is not None else ""
+    return (f'<{tag} class="kpi"{href}>{icon(section,level)}<span class="kl">{name}'
+            f'<span class="big {level if level!="OK" else ""}">{e(number)}<small>{e(word)}</small></span></span>{status}{strip_html}{foot}</{tag}>')
 
 
 def watch_cards(items,machines_by_id,store,now,covered=None):
@@ -945,7 +1040,7 @@ def watch_cards(items,machines_by_id,store,now,covered=None):
         elif column=="guest_ram":
             trend+=" · pomiar z gościa (Sentinel)"
         meta=f'odczyt {hhmm(r["observed_at"])} · próg {threshold:.0f}%'
-        cards.append(f'<section class="card {level}"><div class="wh"><div class="wl"><span class="lab">{"KRYTYCZNE" if level=="CRITICAL" else "DO OBSERWACJI"}</span>'
+        cards.append(f'<section class="card {level}"><div class="wh"><div class="wl">{pill(level,"KRYTYCZNE" if level=="CRITICAL" else "DO OBSERWACJI")}'
                      f'<a class="wt" href="{e(item_href("machines",item.key))}" style="color:inherit" title="{e(item.name)} · {e(label)}">{e(item.name)} · {e(label)}</a>'
                      f'<span class="ws">{e(meta)}</span><span class="ws wd" title="{e(trend)}">{e(trend)}</span></div><span class="wv">{value:.0f}%</span></div>'
                      f'<div class="spark">{svg}</div><div class="axis" aria-hidden="true"><span>-24h</span><span>-12h</span><span>teraz</span></div></section>')
@@ -971,7 +1066,7 @@ def top_usage(machines,limit=4,covered=frozenset()):
     for value,name,label,cached,_,_ in entries:
         level=capped(value,cached)
         out.append(f'<div class="use lv-{level}"><div class="ut"><span class="un">{e(name)} <span>· {e(label)}</span></span>'
-                   f'<span class="uv">{value:.0f}%</span></div><div class="track"><i style="width:{value:.0f}%"></i></div></div>')
+                   f'<span class="uv">{value:.0f}%</span></div><div class="track"><i style="--w:{max(0,min(100,value))/100:.2f}"></i></div></div>')
     return "".join(out)
 
 
@@ -1063,7 +1158,7 @@ def dashboard(scheduler,by_section,configured,machines,machines_hist,backups,act
     healthy=scheduler.healthy()
     live=('<span class="live"><i></i>NA ŻYWO</span>' if healthy else
           '<span class="live off" title="Harmonogram BMS nie zapisuje odczytów"><i></i>BEZ ODCZYTU NA ŻYWO</span>')
-    hero=(f'<section class="card hero span" aria-label="Stan ogólny: {e(LABELS[level] if level in LABELS else level)}">{ring(counts,total)}'
+    hero=(f'<section class="card hero span" aria-label="Stan ogólny: {e(LABELS[level] if level in LABELS else level)}"><i class="acc {level}" aria-hidden="true"></i>{ring(counts,total)}'
           f'<div class="hx">{live}<h1 class="{level}">{e(headline)}</h1><span class="sub">{" · ".join(sub)}</span></div></section>')
     out=[hero]
     problems=attention(monitored,now,skip_usage_warnings=True)
@@ -1162,7 +1257,8 @@ def page(scheduler,section,csrf,channels,selected=None):
         else:
             chosen=next((i for i in items if i.key==selected),None) if selected else None
             if chosen:
-                content+=machine_detail(chosen,now)
+                by_id={r["object_id"]:r for r in machines}
+                content+=machine_detail(chosen,now,detail_sparks(scheduler.store,by_id[chosen.object_id],now) if chosen.object_id in by_id else "")
             elif selected:
                 content+='<p class="note" id="szczegoly">Nie znaleziono wybranej maszyny. Wybierz ją z listy.</p>'
             content+=machine_table(items,chosen.key if chosen else None)

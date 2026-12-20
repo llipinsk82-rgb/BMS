@@ -1,0 +1,135 @@
+"""Panel "v2 premium" redesign: markup contracts of the shared design system.
+Presentation only: no script, CSP untouched, accessibility texts and PR #25 states preserved."""
+import re
+from fastapi.testclient import TestClient
+from bms.models import utc_now
+from bms.panel import (HEADERS, SECTIONS, USAGE_WARNING, Item, kpi, machine_filter, pill, ring, sparkline, icon, ICONS)
+from bms.panel_style import CSS
+from test_panel_v04 import build, get
+
+
+def test_no_script_anywhere_and_csp_is_exactly_the_old_one(tmp_path):
+    scheduler,_=build(tmp_path)
+    for key,_label in SECTIONS:
+        r=get(scheduler,"/"+key)
+        assert r.status_code==200 and "<script" not in r.text.lower() and "javascript:" not in r.text.lower()
+        assert r.headers["content-security-policy"]==("default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; "
+                                                       "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+    assert HEADERS["Content-Security-Policy"]==r.headers["content-security-policy"]
+
+
+def test_stylesheet_loads_nothing_remote_and_honours_reduced_motion():
+    assert "http://" not in CSS and "https://" not in CSS and "url(data:" not in CSS and "url(\"data:" not in CSS and "@import" not in CSS
+    assert "url(" in CSS and all(u.startswith("/static/fonts/") for u in re.findall(r"url\(([^)]+)\)",CSS))
+    reduced=CSS.split("@media(prefers-reduced-motion:reduce){")[1]
+    assert "animation:none!important" in reduced and "transition:none!important" in reduced
+    # every entrance animation is declared only inside the no-preference block
+    outside=CSS.split("@media(prefers-reduced-motion:no-preference){")[0]
+    assert not re.search(r"(?<!@keyframes )\banimation:",outside.replace("@keyframes",""))
+
+
+def test_modern_features_are_progressive_enhancement_only():
+    # :has() filter and ::details-content live behind @supports; the @property only registers a counter
+    assert "@supports selector(:has(*))" in CSS and "@supports selector(::details-content)" in CSS
+    assert CSS.index(".filter{display:none")<CSS.index("@supports selector(:has(*))")
+    assert "@property --n" in CSS and ".rn.cu{counter-reset:n var(--n);--n:var(--t)}" in CSS  # static final value by default
+
+
+def test_tokens_threshold_tick_and_contrast_of_dim_text():
+    from bms.inventory import USAGE_WARNING as warn
+    assert f"--tick:{warn:.0f}%" in CSS
+    for token in ("--line2:rgba(255,255,255,.14)","rgba(255,255,255,.05)","rgba(255,255,255,.018)","--r-card:18px","--r-ctl:12px"):
+        assert token in CSS
+    def lum(h):
+        h=h.lstrip("#");c=[int(h[i:i+2],16)/255 for i in (0,2,4)]
+        c=[x/12.92 if x<=.03928 else ((x+.055)/1.055)**2.4 for x in c]
+        return .2126*c[0]+.7152*c[1]+.0722*c[2]
+    dim=re.search(r"--dim:(#[0-9a-f]{6})",CSS).group(1)
+    ratio=(lum(dim)+.05)/(lum("#161a20")+.05)  # on a card surface
+    assert ratio>=4.5,ratio
+
+
+def test_ring_is_one_circle_per_colour_with_pathlength_and_a_static_number():
+    svg=ring({"OK":46,"WARNING":2},48)
+    assert svg.count('pathLength="100"')==2 and 'stroke-dasharray="100.00 100"' in svg
+    assert re.search(r'<svg width="128"[^>]*role="img" aria-label="46 z 48 obiektów sprawnych, 2 do obserwacji',svg)
+    assert '<span class="rn cu" aria-hidden="true" style="--t:46"><b>46</b>' in svg  # static text is there without @property
+    only=ring({"OK":5},5)
+    assert only.count('pathLength="100"')==1 and 'class="rg OK"' in only
+
+
+def test_sparkline_has_gradient_area_marks_and_hourly_tooltips():
+    now=1_800_000_000.0
+    points=[(now-86400+i*1800,78+i*0.25) for i in range(48)]
+    svg,_=sparkline(points,now,"WARNING","RAM","vm-x")
+    assert svg.count("<linearGradient")==1 and 'fill="url(#sg' in svg and 'class="ar"' in svg and 'stroke-linecap="round"' in svg
+    assert svg.count('class="sp-hit"')==24 and re.search(r"<title>1 h temu · \d+%</title>",svg) and "<title>24 h temu" in svg
+    assert svg.count('stroke-dasharray="3 4"')==2  # 80 / 90 % lines kept
+    assert 'r="2.6"' in svg  # hours at or above 80 % are marked
+    ok,_=sparkline([(now-86400+i*1800,40) for i in range(48)],now,"OK","CPU","vm-x")
+    assert 'r="2.6"' not in ok and '#f5a524" stroke-opacity' in ok  # below the threshold: no marks, threshold lines stay
+
+
+def test_pill_is_the_only_status_label_component_and_keeps_screen_reader_text():
+    html=pill("GAP","BRAK ŹRÓDŁA","Luka monitoringu: źródło nieskonfigurowane, brak odczytu")
+    assert html=='<span class="pill GAP" role="img" aria-label="Luka monitoringu: źródło nieskonfigurowane, brak odczytu"><i></i>BRAK ŹRÓDŁA</span>'
+    for kind in ("OK","WARNING","CRITICAL","UNKNOWN","CLOSED","DISABLED","GAP"):
+        assert f".pill.{kind}" in CSS
+    for svg in (icon(name) for name in ICONS):
+        assert 'aria-hidden="true"' in svg and "http" not in svg
+
+
+def test_kpi_tile_has_icon_pill_label_number_footnote_and_unchanged_counts():
+    def item(key,state,reason):
+        return Item("backups",key,key,"plan",state,reason,1_800_000_000.0,[])
+    html=kpi("backups",[item("a","OK","backup_present"),item("b","EXPECTED_OFFLINE","backup_disabled"),item("c","CRITICAL","backup_missed")],True,"")
+    assert '<span class="ico' in html and '<span class="pill CRITICAL"><i></i>Krytyczny</span>' in html and 'class="fn">odczyt ' in html
+    assert '<span class="kn">Kopie zapasowe</span><span class="big CRITICAL">1<small>z 2 w terminie · wyłączone: 1</small></span></span>' in html
+    off=kpi("backups",[item("a","EXPECTED_OFFLINE","backup_disabled")],True,"")
+    assert 'class="pill DISABLED"' in off and "—<small>wyłączone: 1<" in off
+    gap=kpi("backups",[],False,"")
+    assert 'class="pill GAP" role="img" aria-label="Luka monitoringu: źródło nieskonfigurowane, brak odczytu"' in gap and "BRAK ŹRÓDŁA" in gap
+
+
+def test_hero_keeps_state_text_and_gets_an_accent_in_the_worst_state_colour(tmp_path):
+    scheduler,_=build(tmp_path)
+    text=get(scheduler,"/").text
+    assert re.search(r'<section class="card hero span" aria-label="Stan ogólny: [^"]+"><i class="acc (CRITICAL|WARNING|UNKNOWN|OK)" aria-hidden="true"></i><div class="ringbox">',text)
+    assert '<span class="live' in text and "<h1 class=" in text
+
+
+def test_machines_page_has_the_css_only_filter_and_type_icons(tmp_path):
+    scheduler,_=build(tmp_path)
+    text=get(scheduler,"/machines").text
+    assert 'id="f-all" checked' in text and 'id="f-warn"' in text and 'for="f-warn">Do obserwacji <b>3</b>' in text  # 802, 801, 803
+    assert "<form" not in text and "<script" not in text
+    assert text.count('class="ico sm')==4  # one type icon per machine row
+    items=[Item("machines","k","k","VM","OK",None,1.0,[])]
+    bar,none=machine_filter(items)
+    assert "Do obserwacji <b>0</b>" in bar and "fempty" in none  # empty-filter message exists only when nothing is watched
+
+
+def test_selected_machine_detail_keeps_everything_and_adds_pill_and_sparklines(tmp_path):
+    now=utc_now()
+    scheduler,store=build(tmp_path)
+    text=get(scheduler,"/machines?m=fixture/qemu/803").text
+    panel=re.search(r'<section class="card mdet UNKNOWN" id="szczegoly".*?</section>',text,re.S).group(0)
+    assert 'class="pill UNKNOWN"' in panel and 'role="img" aria-label="Brak danych"' in panel and 'name="csrf"' in panel
+    assert 'href="/machines#machines-fixture/qemu/803">Zamknij</a>' in panel
+
+
+def test_meters_scale_with_a_css_variable_and_missing_data_is_never_a_full_or_empty_bar(tmp_path):
+    scheduler,_=build(tmp_path)
+    text=get(scheduler,"/machines").text
+    assert 'style="--w:0.85"' in text and "width:0%" not in text and '--w:0.00' not in text
+    assert ".track i{" in CSS and "transform:scaleX(var(--w" in CSS and ".track::after" in CSS
+
+
+def test_row_subtitles_wrap_so_disabled_backup_plans_stay_readable():
+    rule=re.search(r"\n\.sub\{([^}]*)\}",CSS).group(1)
+    assert "white-space:normal" in rule and "overflow:visible" in rule and "text-overflow:clip" in rule and "ellipsis" not in rule
+    assert "text-overflow:ellipsis" not in CSS.split(".sub{")[1].split("}")[0]
+
+
+def test_settings_cards_stretch_to_one_height():
+    assert ".cols>.card{height:100%}" in CSS and "grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:stretch" in CSS
