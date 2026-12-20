@@ -183,12 +183,12 @@ display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"
 /* a mouse needs the sparkline above the row-wide link overlay so its hour tooltips can show; touch keeps the whole row tappable */
 @media(hover:hover) and (pointer:fine){.mtab .sp{position:relative;z-index:1}}
 /* hero flags: one link per machine that is WARNING/CRITICAL now */
-.flags{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
-.flag{position:relative;display:inline-flex;align-items:center;gap:7px;min-height:32px;padding:0 13px 0 10px;border-radius:999px;font-size:13px;font-weight:600;color:var(--text);
-background:rgba(var(--cr,var(--unk-rgb)),.12);border:1px solid rgba(var(--cr,var(--unk-rgb)),.3)}
-.flag::before{content:"";position:absolute;inset:-6px -2px}
+.flags{display:flex;flex-wrap:wrap;gap:0 8px;margin:-2px 0 -6px}
+/* the link box is 44 px high (touch target); the visible 32 px pill is drawn by ::before */
+.flag{position:relative;isolation:isolate;display:inline-flex;align-items:center;gap:7px;min-height:44px;padding:0 13px 0 10px;font-size:13px;font-weight:600;color:var(--text)}
+.flag::before{content:"";position:absolute;inset:6px 0;z-index:-1;border-radius:999px;background:rgba(var(--cr,var(--unk-rgb)),.12);border:1px solid rgba(var(--cr,var(--unk-rgb)),.3)}
 .flag i{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;font:700 11px/1 Inter,system-ui,sans-serif;font-style:normal;background:rgb(var(--cr,var(--unk-rgb)));color:var(--bg)}
-.flag.WARNING{color:#ffd28a}.flag.CRITICAL{color:#ffb4b4}.flag:hover{color:var(--text);border-color:rgb(var(--cr,var(--unk-rgb)))}
+.flag.WARNING{color:#ffd28a}.flag.CRITICAL{color:#ffb4b4}.flag:hover{color:var(--text)}.flag:hover::before{border-color:rgb(var(--cr,var(--unk-rgb)))}
 .flag.more{color:var(--soft);padding-left:13px}
 /* dashboard machine list */
 .line.ml{grid-template-columns:22px minmax(0,1fr) 132px 74px}.line.ml .mv{font-size:13px;display:flex;flex-direction:column;align-items:flex-end;line-height:1.2}
@@ -276,10 +276,13 @@ background:radial-gradient(60% 140% at 0% 50%,rgba(var(--cr),.16),transparent 70
 .db{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding:16px 18px 18px}
 .dm{display:flex;flex-direction:column;gap:14px}
 .dm .mf{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;font-size:12px;color:var(--dim)}
-.db dl{margin:0}.db form,.db p{margin-top:12px}
-.dgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.db dl{margin:0;align-items:baseline}.db form,.db p{margin-top:12px}
+/* key/value grid shares the scale of the left column: 12.5 px muted labels, 14 px bolder values (as .kv rows) */
+.db dt{font-size:12.5px;line-height:22px;color:var(--muted)}.db dd{font-size:14px;line-height:22px;font-weight:600;color:var(--text)}
+.db dd .sub,.db dd .muted{font-weight:400}
+.dgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;grid-auto-flow:dense}.dc.wide{grid-column:1/-1}
 .dc{display:flex;flex-direction:column;gap:3px;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-ctl);background:rgba(255,255,255,.025)}
-.dc .lbl{font-size:10.5px}.dc .mv{text-align:left;font-size:18px;letter-spacing:-.02em}.dc .sub{font-size:12px}
+.dc .mv{text-align:left;font-size:18px;letter-spacing:-.02em}.dc .sub{font-size:12.5px;color:var(--muted);line-height:1.4}
 .dsp{display:flex;flex-direction:column;gap:12px}.dsp .dsl{font-size:12px;color:var(--muted)}.dsp .dsl b{font-weight:600;color:var(--soft)}
 .dsp svg{display:block;width:100%;max-width:460px;height:auto}
 /* service groups */
@@ -335,7 +338,7 @@ RESPONSIVE = """
  .row>summary,.line{padding:11px 18px}
  .nb{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:16px;align-items:baseline}
  .more dl,.db dl{grid-template-columns:minmax(110px,max-content) minmax(0,1fr) minmax(110px,max-content) minmax(0,1fr)}
- .db{grid-template-columns:260px minmax(0,1fr);gap:24px}
+ .db{grid-template-columns:300px minmax(0,1fr);gap:24px}
 }
 """
 

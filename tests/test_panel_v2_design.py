@@ -257,3 +257,27 @@ def test_watch_card_title_wraps_so_the_ram_qualifier_is_never_truncated(tmp_path
     text=get(scheduler,"/").text
     title=re.search(r'<a class="wt"[^>]*>([^<]*RAM[^<]*)</a>',text).group(1)
     assert title.endswith("· RAM z cache")                              # the qualifier is in the markup, whole
+
+
+def test_detail_panel_unified_scale_wide_ram_tile_and_short_source(tmp_path):
+    """Presentation polish: the RAM tile (with its source line) and the thresholds tile span the full row, the fallback
+    source text is short, and the key/value grid uses a muted small label + bolder larger value scale."""
+    scheduler,_=build(tmp_path)
+    text=get(scheduler,"/machines?m=fixture/qemu/801").text
+    assert re.search(r'<div class="dc wide"><span class="lbl">RAM[^<]*</span>.*?Źródło:',text,re.S)
+    assert '<div class="dc wide"><span class="lbl">Progi</span>' in text
+    assert '<div class="dc"><span class="lbl">CPU</span>' in text      # plain tiles stay half width
+    from bms.panel import RAM_SOURCE
+    assert len(RAM_SOURCE["proxmox_fallback"])<=45 and "maks. obserwacja" not in RAM_SOURCE["proxmox_fallback"]
+    assert ".dc.wide{grid-column:1/-1}" in CSS and ".dc .lbl{" not in CSS    # tile label uses the shared 11.5 px caption
+    assert re.search(r"\.db dt\{font-size:12\.5px;[^}]*color:var\(--muted\)\}",CSS)
+    assert re.search(r"\.db dd\{font-size:14px;[^}]*font-weight:600;color:var\(--text\)\}",CSS)
+    assert ".db{grid-template-columns:300px minmax(0,1fr)" in CSS
+
+
+def test_hero_flag_link_box_is_44px_while_the_pill_stays_compact():
+    rule=re.search(r"\n\.flag\{([^}]*)\}",CSS).group(1)
+    assert "min-height:44px" in rule and "isolation:isolate" in rule
+    pill=re.search(r"\n\.flag::before\{([^}]*)\}",CSS).group(1)
+    assert "inset:6px 0" in pill and "z-index:-1" in pill          # visible pill = 44 - 2 x 6 = 32 px
+    assert "min-height:32px" not in CSS

@@ -919,7 +919,7 @@ def machine_table(items,selected):
               'nie jest to potwierdzona presja pamięci gościa.</p>' if fallback else ""))
 
 
-RAM_SOURCE={"guest":"pomiar z gościa (Sentinel)","proxmox_fallback":"Proxmox zastępczo, brak świeżych danych z gościa (maks. obserwacja)"}
+RAM_SOURCE={"guest":"pomiar z gościa (Sentinel)","proxmox_fallback":"Proxmox zastępczo, brak danych z gościa"}
 
 
 def detail_trends(store,machine,now):
@@ -945,10 +945,11 @@ def detail_trends(store,machine,now):
         if column in ("ram","guest_ram"):
             source=RAM_SOURCE.get(mv.source,"Proxmox, z cache gościa (maks. obserwacja)" if mv.capped else "Proxmox")
             extra=f'<span class="sub">Źródło: {e(source)}</span>'
-        cells.append(f'<div class="dc"><span class="lbl">{e(label)}</span><b class="mv lv-{level}">{value:.0f}%</b><span class="sub">{e(trend)}</span>{extra}</div>')
+        tile="dc wide" if extra else "dc"  # the RAM tile carries the source line: it gets the full row
+        cells.append(f'<div class="{tile}"><span class="lbl">{e(label)}</span><b class="mv lv-{level}">{value:.0f}%</b><span class="sub">{e(trend)}</span>{extra}</div>')
         if value>=USAGE_WARNING and not trend.startswith("Za mało danych"):
             sparks.append(f'<div class="dsl"><b>{e(label)}</b> · {e(trend)}</div>{svg}')
-    cells.append(f'<div class="dc"><span class="lbl">Progi</span><b class="mv">{USAGE_WARNING:.0f}% / {USAGE_CRITICAL:.0f}%</b>'
+    cells.append(f'<div class="dc wide"><span class="lbl">Progi</span><b class="mv">{USAGE_WARNING:.0f}% / {USAGE_CRITICAL:.0f}%</b>'
                  f'<span class="sub">obserwacja od {USAGE_WARNING:.0f}%, krytyczny od {USAGE_CRITICAL:.0f}%</span></div>')
     return f'<div class="dgrid">{"".join(cells)}</div>'+(f'<div class="dsp">{"".join(sparks)}</div>' if sparks else "")
 
