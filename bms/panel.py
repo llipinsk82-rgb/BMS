@@ -147,7 +147,7 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:13px}.note{font-size:13px;
 .live i{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px rgba(62,207,142,.15)}
 .live.off{color:var(--muted)}.live.off i{background:transparent;border:1.5px dashed var(--muted);box-shadow:none}
 .hero h1.CRITICAL{color:var(--crit)}.hero h1.WARNING{color:var(--warn)}.hero h1.UNKNOWN{color:var(--soft)}
-.hero .sub{font-size:13px;color:var(--muted)}
+.hero .sub{font-size:13px;color:var(--muted);white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 /* KPI rows */
 .kpi{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-top:1px solid var(--line);color:var(--text)}
 .kpi:first-child{border-top:0}a.kpi:hover{background:#13171d;color:var(--text)}
@@ -169,8 +169,25 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:13px}.note{font-size:13px;
 .wh .lab{font-size:11.5px;color:var(--warn);letter-spacing:.06em;font-weight:600}.CRITICAL .wh .lab{color:var(--crit)}
 .wh .wt{font-size:16px;font-weight:600;overflow-wrap:anywhere}.wh .ws{font-size:12.5px;color:var(--muted)}
 .wv{font-family:var(--mono);font-size:28px;font-weight:600;color:var(--warn);letter-spacing:-.02em;line-height:1.2}.CRITICAL .wv{color:var(--crit)}
-.spark{padding:8px 16px 14px}.spark svg{display:block;max-width:100%;height:auto}
-.axis{display:flex;justify-content:space-between;padding:0 16px 14px;font:11px var(--mono);color:var(--dim)}
+.spark{padding:6px 16px 4px}.spark svg{display:block;max-width:100%;height:auto}
+.axis{display:flex;justify-content:space-between;padding:0 16px 12px;font:11px var(--mono);color:var(--dim)}
+/* dashboard resource cards: equal height per row, one-line meta, graph pinned to the bottom */
+.watchbox{display:flex;flex-direction:column;gap:8px}
+.watchbox>.wcap{margin:0;padding:2px 4px 0;font-size:11.5px;color:var(--muted);letter-spacing:.06em;font-weight:600;text-transform:uppercase}
+.watchbox>.wcap .c{font-family:var(--mono);color:var(--dim);margin-left:6px}
+.watchbox>.wnote{padding:0 4px;font-size:12.5px;color:var(--muted)}
+.watch{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:stretch}
+.watch>.card{display:flex;flex-direction:column}
+.watch>.card .spark{margin-top:auto}
+.wh .ws{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wh .ws.wd{white-space:normal;line-height:1.4}.wh .wt{overflow-wrap:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wh{padding:14px 16px 4px}.wv{font-size:26px}
+@media(min-width:600px){.watch{grid-template-columns:repeat(2,minmax(0,1fr))}.wh .ws.wd{min-height:2.8em}}
+@media(min-width:900px){.watch{grid-template-columns:repeat(3,minmax(0,1fr))}}
+/* source summary: compact strip on wide screens */
+.sumrow{display:flex;flex-direction:column}
+@media(min-width:600px){.sumrow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.sumrow>.kpi:nth-child(2){border-top:0}.sumrow>.kpi:nth-child(even){border-left:1px solid var(--line)}}
+@media(min-width:900px){.sumrow{grid-template-columns:repeat(4,minmax(0,1fr))}.sumrow>.kpi{border-top:0;border-left:1px solid var(--line);padding:12px 14px}.sumrow .sc{display:none}.sumrow>.kpi:first-child{border-left:0}}
 /* usage rows */
 .use{display:flex;flex-direction:column;gap:6px;padding:12px 16px;border-top:1px solid var(--line)}
 .use .ut{display:flex;justify-content:space-between;gap:10px;font-size:13.5px}.use .un{color:var(--soft);overflow-wrap:anywhere}
@@ -186,6 +203,8 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:13px}.note{font-size:13px;
 .b.OK{background:var(--ok)}.b.WARNING{background:var(--warn)}.b.CRITICAL{background:var(--crit)}
 .b.UNKNOWN,.b.STALE{background:transparent;color:var(--muted);border:1.5px dashed var(--muted)}
 .b.EXPECTED_OFFLINE,.b.MAINTENANCE{background:transparent;color:var(--dim);border:1.5px solid var(--dim)}
+.b.CLOSED{background:transparent;color:var(--dim);border:1.5px solid var(--dim);font-weight:600}
+.row.closed{opacity:.8}
 .b.GAP{background:transparent;color:var(--muted);border:1.5px dashed var(--dash);font-weight:600}
 .state{font-weight:600}.state.OK{color:var(--ok)}.state.WARNING{color:var(--warn)}.state.CRITICAL{color:var(--crit)}
 .state.UNKNOWN,.state.STALE,.state.MAINTENANCE,.state.EXPECTED_OFFLINE{color:var(--muted)}
@@ -197,6 +216,7 @@ a.line{color:var(--text)}a.line:hover{background:#13171d}
 .row.WARNING>summary,.line.WARNING{box-shadow:inset 3px 0 0 var(--warn)}.row.CRITICAL>summary,.line.CRITICAL{box-shadow:inset 3px 0 0 var(--crit)}
 .name{display:block;font-weight:600;overflow-wrap:anywhere;line-height:1.3}
 .sub{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--muted)}
+.row.gap .sub,.row.closed .sub{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
 .age{font:12px var(--mono);color:var(--dim);white-space:nowrap;text-align:right}
 .more{padding:4px 16px 14px 50px;font-size:14px}
 dl{display:grid;grid-template-columns:minmax(96px,max-content) minmax(0,1fr);gap:5px 14px;margin:6px 0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
@@ -267,7 +287,7 @@ footer{color:var(--dim);font-size:12px;padding:8px 4px 0}
  main{padding:8px 20px 32px}
  .dash{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}.dash>.span{grid-column:1/-1}
  .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
- .hero{padding:24px 28px;gap:28px}
+ .hero{padding:14px 24px;gap:24px}.hero>svg{width:96px;height:96px}
  /* compact one-line list rows: name and reason side by side */
  .row>summary,.line{padding:10px 16px}
  .nb{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:16px;align-items:baseline}
@@ -918,6 +938,13 @@ def row(item,now):
     summary=(f'{badge(item.state)}<span class="nb"><span class="name">{e(item.name)}</span>'
              f'<span class="sub">{e(item.kind)} · {sub}</span></span>{ago(item.observed_at,now)}')
     details=''.join(f'<dt>{e(k)}</dt><dd>{v}</dd>' for k,v in item.details)
+    if item.css==" closed":
+        was=LABELS.get(str(item.state),str(item.state))
+        summary=(f'<span class="b CLOSED" role="img" aria-label="Zamknięty (był: {e(was)})" title="Zamknięty (był: {e(was)})">○</span>'
+                 f'<span class="nb"><span class="name">{e(item.name)}</span>'
+                 f'<span class="sub">zamknięty · był: {e(was)} · {sub}</span></span>{ago(item.observed_at,now)}')
+        return (f'<details class="row HISTORY closed" id="{e(item.section)}-{e(item.key)}"><summary>{summary}</summary>'
+                f'<div class="more"><dl>{details}</dl>{item.form}</div></details>')
     return (f'<details class="row {norm(item.state)}{item.css}" id="{e(item.section)}-{e(item.key)}"><summary>{summary}</summary>'
             f'<div class="more"><dl>{details}</dl>{item.form}</div></details>')
 
@@ -1024,10 +1051,23 @@ def attention(items,now,skip_usage_warnings=False):
     return out
 
 
+DISABLED_REASONS=("backup_disabled","automation_disabled")
+
+
+def is_disabled(item):
+    return item.state=="EXPECTED_OFFLINE" and item.reason in DISABLED_REASONS
+
+
+def disabled_count(items):
+    return sum(1 for i in items if not i.informational and is_disabled(i))
+
+
 def counts_of(items):
+    """Bucket counts of monitored objects. A deliberately disabled backup/automation plan
+    has nothing to succeed at, so it is neither a success nor part of the total."""
     counts={}
     for i in items:
-        if i.informational:continue
+        if i.informational or is_disabled(i):continue
         k=bucket(i.state)
         counts[k]=counts.get(k,0)+1
     return counts
@@ -1044,17 +1084,19 @@ def kpi(section,items,configured,strip_html,link=True,title=False):
     if not configured:
         return (f'<{tag} class="kpi"{href}><span class="kl">{name}'
                 f'<span class="big UNKNOWN">—<small>źródło nieskonfigurowane</small></span></span>'
-                f'<span class="strip"><span class="b GAP" role="img" aria-label="Luka monitoringu">⊘</span><span class="sc">LUKA</span></span></{tag}>')
+                f'<span class="strip"><span class="b GAP" role="img" aria-label="Luka monitoringu: źródło nieskonfigurowane, brak odczytu">⊘</span><span class="sc">BRAK ŹRÓDŁA</span></span></{tag}>')
     counts=counts_of(items)
     total=sum(counts.values())
     values=[i.state for i in items if not i.informational]
     level=norm(summary_state(values)) if values else "UNKNOWN"
     ok=counts.get("OK",0)
     word=KPI_WORDS[section] if ok==total else f"z {total} {KPI_WORDS[section]}"
+    off=disabled_count(items)
     if not total:
-        number,word="—","brak obiektów"
+        number,word="—",(f"wyłączone: {off}" if off else "brak obiektów")
     else:
         number=str(ok)
+        if off:word+=f" · wyłączone: {off}"
     return (f'<{tag} class="kpi"{href}><span class="kl">{name}'
             f'<span class="big {level if level!="OK" else ""}">{e(number)}<small>{e(word)}</small></span></span>{strip_html}</{tag}>')
 
@@ -1091,9 +1133,10 @@ def watch_cards(items,machines_by_id,store,now,covered=None):
             trend+=" · brak świeżych danych z gościa, maks. obserwacja"
         elif column=="guest_ram":
             trend+=" · pomiar z gościa (Sentinel)"
+        meta=f'odczyt {hhmm(r["observed_at"])} · próg {threshold:.0f}%'
         cards.append(f'<section class="card {level}"><div class="wh"><div class="wl"><span class="lab">{"KRYTYCZNE" if level=="CRITICAL" else "DO OBSERWACJI"}</span>'
-                     f'<a class="wt" href="{e(item_href("machines",item.key))}" style="color:inherit">{e(item.name)} · {e(label)}</a>'
-                     f'<span class="ws">{e(trend)} · próg {threshold:.0f}%</span></div><span class="wv">{value:.0f}%</span></div>'
+                     f'<a class="wt" href="{e(item_href("machines",item.key))}" style="color:inherit" title="{e(item.name)} · {e(label)}">{e(item.name)} · {e(label)}</a>'
+                     f'<span class="ws">{e(meta)}</span><span class="ws wd" title="{e(trend)}">{e(trend)}</span></div><span class="wv">{value:.0f}%</span></div>'
                      f'<div class="spark">{svg}</div><div class="axis" aria-hidden="true"><span>-24h</span><span>-12h</span><span>teraz</span></div></section>')
     return cards
 
@@ -1219,16 +1262,26 @@ def dashboard(scheduler,by_section,configured,machines,machines_hist,backups,act
         out.append(card(row_list(event_items(active),now),css=" span CRITICAL",cap="Aktywne incydenty",count=len(active)))
     rows="".join(kpi(k,by_section[k],configured[k],strip(hourly(section_history(scheduler,k,machines_hist,now),now),dict(SECTIONS)[k],now))
                  for k in ("machines","backups","services","automation"))
-    out.append(f'<section class="card" aria-label="Podsumowanie źródeł">{rows}</section>')
+    out.append(f'<section class="card sumrow span" aria-label="Podsumowanie źródeł">{rows}</section>')
     machines_by_id={r["object_id"]:r for r in machines}
     covered=set()
-    out+=watch_cards(by_section["machines"],machines_by_id,scheduler.store,now,covered)
+    wcards=watch_cards(by_section["machines"],machines_by_id,scheduler.store,now,covered)
+    tiles=list(wcards)
     if configured["machines"]:
         usage_rows=top_usage(machines,covered=covered)
         if usage_rows:
-            out.append(card(usage_rows,cap="Pozostałe największe zajęcie" if covered else "Największe zajęcie"))
+            tiles.append(card(usage_rows,cap="Pozostałe największe zajęcie" if covered else "Największe zajęcie"))
         elif not covered:
-            out.append(card('<p class="empty">Brak odczytów zajęcia zasobów.</p>',cap="Największe zajęcie"))
+            tiles.append(card('<p class="empty">Brak odczytów zajęcia zasobów.</p>',cap="Największe zajęcie"))
+    if wcards:
+        hosts=len({o for o,_ in covered})
+        n=len(wcards)
+        out.append('<div class="watchbox span"><h2 class="wcap">Zajęcie zasobów od 80%'
+                   f'<span class="c">{n} {plural(n,"odczyt","odczyty","odczytów")} · {hosts} {plural(hosts,"obiekt","obiekty","obiektów")}</span></h2>'
+                   '<p class="wnote">Karta to jeden zasób (CPU, RAM lub dysk). Licznik stanu ogólnego liczy obiekty, więc jeden obiekt może mieć kilka kart.</p>'
+                   '<div class="watch">'+"".join(tiles)+'</div></div>')
+    else:
+        out+=tiles
     gaps=monitoring_gaps(settings,configured,backups,get_automation(scheduler,now))
     if gaps:
         n=len(gaps)

@@ -160,3 +160,90 @@ def test_dashboard_usage_list_does_not_repeat_watch_cards(tmp_path):
     # warm RAM 85 % and hot disk 95 % have watch cards; the list must not show them again
     assert "warm <span>· RAM z cache" not in usage and "hot <span>· dysk" not in usage
     assert text.count("DO OBSERWACJI")==1 and text.count("KRYTYCZNE")==1
+
+
+def _dash_fixture(tmp_path):
+    scheduler,_=build(tmp_path)
+    return get(scheduler,"/").text,get(scheduler,"/machines").text
+
+
+def test_dashboard_resource_cards_share_one_equal_height_grid(tmp_path):
+    text,_=_dash_fixture(tmp_path)
+    box=text[text.index('<div class="watchbox span">'):]
+    grid=box[box.index('<div class="watch">'):]
+    # every resource card (and the usage list) is a tile of one grid, not a loose flex child with its own height
+    assert text.count('<div class="watch">')==1 and grid.count('<section class="card')>=2
+    assert "align-items:stretch" in text and ".watch>.card{display:flex;flex-direction:column}" in text
+    assert 'class="card sumrow span"' in text  # source summary is a compact strip, not a tall side column
+    assert "min-height:2.8em" in text  # two-line meta slot keeps every card of a row the same height
+
+
+def test_dashboard_counter_and_resource_cards_are_labelled_as_different_units(tmp_path):
+    text,_=_dash_fixture(tmp_path)
+    # hero counts objects; cards count resources (warm: RAM 85 %, hot: disk 95 %)
+    assert "1 do obserwacji" in text and "2 odczyty · 2 obiekty" in text
+    assert "jeden obiekt może mieć kilka kart" in text
+
+
+def test_watch_card_value_and_machine_table_use_the_same_reading(tmp_path):
+    scheduler,store=build(tmp_path)
+    dash=get(scheduler,"/").text
+    table=get(scheduler,"/machines").text
+    row=store.inventory("fixture")
+    at=next(r["observed_at"] for r in row if r["object_id"]=="fixture/lxc/802")
+    from bms.panel import hhmm
+    hot=rows_of(table)["fixture/lxc/802"] if "fixture/lxc/802" in rows_of(table) else next(v for k,v in rows_of(table).items() if "802" in k)
+    assert '<span class="mv lv-CRITICAL">95%</span>' in hot
+    card=dash[dash.index("hot · Dysk"):]
+    card=card[:card.index("</section>")]
+    assert ">95%</span>" in card and f"odczyt {hhmm(at)}" in card
+
+
+# ---- summary counts, closed incidents, narrow hero, gap labels (PR #25 follow-up)
+
+def _item(section,key,state,reason):
+    from bms.panel import Item
+    return Item(section,key,key,"plan",state,reason,1.0,[])
+
+
+def test_disabled_plans_are_not_counted_as_successful(tmp_path):
+    from bms.panel import counts_of, kpi
+    items=[_item("backups","a","OK","backup_present"),_item("backups","b","EXPECTED_OFFLINE","backup_disabled"),
+           _item("backups","c","CRITICAL","backup_missed")]
+    assert counts_of(items)=={"OK":1,"CRITICAL":1}
+    html=kpi("backups",items,True,"")
+    assert '>1<small>z 2 w terminie · wyłączone: 1<' in html
+    auto=[_item("automation","a","EXPECTED_OFFLINE","automation_disabled")]
+    assert counts_of(auto)=={}
+    html=kpi("automation",auto,True,"")
+    assert "—<small>wyłączone: 1<" in html and "wykonanych" not in html
+
+
+def test_expected_offline_machines_keep_counting_as_intended(tmp_path):
+    from bms.panel import counts_of
+    assert counts_of([_item("machines","m","EXPECTED_OFFLINE","expected_offline")])=={"OK":1}
+
+
+def test_closed_incident_is_distinct_but_keeps_its_severity(tmp_path):
+    from bms.panel import event_items, row
+    base={"id":1,"check_id":"svc","state":"CRITICAL","reason":"service_unreachable","opened_at":10.0,
+          "suppressed_by":None,"delivery_state":"SENT"}
+    active=row(event_items([dict(base,closed_at=None)])[0],100.0)
+    closed=row(event_items([dict(base,closed_at=50.0)])[0],100.0)
+    assert 'class="row CRITICAL"' in active and 'b CRITICAL' in active
+    assert 'row HISTORY closed' in closed and 'b CRITICAL' not in closed and 'row CRITICAL' not in closed
+    assert "zamknięty · był: Krytyczny" in closed and "Krytyczny" in closed
+
+
+def test_hero_subtitle_wraps_on_narrow_screens_and_gap_label_is_explicit(tmp_path):
+    scheduler,_=build(tmp_path)
+    text=get(scheduler,"/").text
+    assert ".hero .sub{" in text and "white-space:normal" in text.split(".hero .sub{")[1].split("}")[0]
+    assert "LUKA</span>" not in text
+
+
+def test_gap_and_closed_incident_descriptions_wrap_instead_of_ellipsis(tmp_path):
+    scheduler,_=build(tmp_path)
+    css=get(scheduler,"/settings").text
+    rule=css.split(".row.gap .sub,.row.closed .sub{")[1].split("}")[0]
+    assert "white-space:normal" in rule and "overflow:visible" in rule and "text-overflow:clip" in rule

@@ -207,7 +207,7 @@ def test_every_section_renders_and_svgs_are_labelled(tmp_path):
         for svg in re.findall(r'<svg[^>]*>',text):
             assert 'aria-hidden="true"' in svg or ('role="img"' in svg and "aria-label=" in svg)
         for s in re.findall(r'<span class="strip[^"]*"[^>]*>',text):
-            assert "aria-label=" in s or "BEZ HISTORII" in text or "LUKA" in text
+            assert "aria-label=" in s or "BEZ HISTORII" in text or "BRAK ŹRÓDŁA" in text
 
 
 # ---------------------------------------------------------------- v0.3.1: honest history span
