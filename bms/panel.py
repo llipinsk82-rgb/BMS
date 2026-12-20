@@ -15,6 +15,7 @@ from html import escape
 import ipaddress
 from pathlib import Path
 import secrets
+import zlib
 from urllib.parse import parse_qs, quote, urlsplit
 from zoneinfo import ZoneInfo
 from fastapi import Request
@@ -23,6 +24,7 @@ from .models import State, utc_now, validate_id
 from .inventory import machine_state, usage, usage_state, usage_level, ram_includes_cache, USAGE_WARNING, USAGE_CRITICAL
 from .guest_memory import memory_view
 from .adapters.sentinel import assess_agent
+from .panel_style import CSS
 
 SECTIONS=(("dashboard","Pulpit"),("machines","Maszyny"),("backups","Kopie zapasowe"),
           ("services","Usługi"),("sentinel","Sentinel"),("automation","Automatyzacje"),
@@ -104,197 +106,7 @@ SEVERITY={"CRITICAL":0,"WARNING":1,"UNKNOWN":2,"STALE":3,"OK":4,"MAINTENANCE":5,
 BUCKETS=(("OK","OK",("OK","EXPECTED_OFFLINE","MAINTENANCE")),("WARNING","Ostrz.",("WARNING",)),
          ("CRITICAL","Kryt.",("CRITICAL",)),("UNKNOWN","Brak",("UNKNOWN","STALE")))
 QUIET=("OK","EXPECTED_OFFLINE")
-CSS="""
-@font-face{font-family:Inter;font-style:normal;font-weight:400;font-display:swap;src:url(/static/fonts/inter-400.woff2) format("woff2")}
-@font-face{font-family:Inter;font-style:normal;font-weight:500;font-display:swap;src:url(/static/fonts/inter-500.woff2) format("woff2")}
-@font-face{font-family:Inter;font-style:normal;font-weight:600;font-display:swap;src:url(/static/fonts/inter-600.woff2) format("woff2")}
-@font-face{font-family:Inter;font-style:normal;font-weight:700;font-display:swap;src:url(/static/fonts/inter-700.woff2) format("woff2")}
-@font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:500;font-display:swap;src:url(/static/fonts/jetbrains-mono-500.woff2) format("woff2")}
-@font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:600;font-display:swap;src:url(/static/fonts/jetbrains-mono-600.woff2) format("woff2")}
-:root{color-scheme:dark;--bg:#08090b;--card:#111419;--line:#1d232b;--text:#eceff3;--soft:#d6dbe2;--muted:#8a94a3;--dim:#6b7482;
---ok:#3ecf8e;--warn:#f5a524;--crit:#ff6b6b;--link:#9ec5ff;--track:#1a2028;--dash:#252c35;--unk:#5b6573;--nodata:#232a33;
---mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
-*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;font-feature-settings:"tnum" 1}
-a{color:var(--link);text-decoration:none}a:hover{color:#c8ddff}
-.mono{font-family:var(--mono)}
-.top{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;max-width:1100px;margin:0 auto}
-.brand{display:flex;align-items:center;gap:10px;color:var(--text)}.brand:hover{color:var(--text)}
-.brand .bt{display:flex;flex-direction:column;line-height:1.15}.brand b{font-weight:600;font-size:15px;letter-spacing:-.01em}
-.brand small{font-size:11.5px;color:var(--muted)}
-.menu{position:relative}
-.menu>summary{list-style:none;cursor:pointer;width:44px;height:44px;display:flex;align-items:center;justify-content:center;background:var(--card);border:1px solid var(--line);border-radius:12px;color:var(--text)}
-.menu>summary::-webkit-details-marker{display:none}.menu[open]>summary{border-color:#2c3540}
-.menu nav{position:absolute;right:0;top:calc(100% + 8px);z-index:9;min-width:240px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:6px;box-shadow:0 18px 40px #000c}
-nav a{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;padding:10px 12px;color:var(--soft);border-radius:10px}
-nav a:hover{color:var(--text);background:#161a20}nav a[aria-current]{color:var(--text);background:#171c23;font-weight:600}
-nav .n{font:600 12px/18px var(--mono);color:var(--bg);background:var(--unk);border-radius:9px;padding:0 7px}
-nav .n.CRITICAL{background:var(--crit)}nav .n.WARNING{background:var(--warn)}
-.deskn{display:none}
-main{padding:4px 16px 24px;display:flex;flex-direction:column;gap:14px;max-width:1100px;margin:0 auto}
-h1{margin:0;font-size:24px;font-weight:600;letter-spacing:-.02em;line-height:1.15}
-.ptitle{padding:2px 4px 0}
-p{margin:0}.muted{color:var(--muted)}.small{font-size:13px}.note{font-size:13px;color:var(--muted);padding:0 4px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden;min-width:0}
-.card.WARNING{border-color:#3a2c12}.card.CRITICAL{border-color:#47201f}
-.cap{margin:0;padding:14px 16px 8px;font-size:11.5px;color:var(--muted);letter-spacing:.06em;font-weight:600;text-transform:uppercase}
-.cap .c{font-family:var(--mono);color:var(--dim);margin-left:6px}
-.cap.WARNING{color:var(--warn)}.cap.CRITICAL{color:var(--crit)}
-/* hero */
-.hero{padding:20px;display:flex;align-items:center;gap:18px}
-.hero svg{flex-shrink:0}.hero .hx{display:flex;flex-direction:column;gap:6px;min-width:0}
-.live{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ok);letter-spacing:.06em;font-weight:600}
-.live i{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px rgba(62,207,142,.15)}
-.live.off{color:var(--muted)}.live.off i{background:transparent;border:1.5px dashed var(--muted);box-shadow:none}
-.hero h1.CRITICAL{color:var(--crit)}.hero h1.WARNING{color:var(--warn)}.hero h1.UNKNOWN{color:var(--soft)}
-.hero .sub{font-size:13px;color:var(--muted);white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
-/* KPI rows */
-.kpi{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-top:1px solid var(--line);color:var(--text)}
-.kpi:first-child{border-top:0}a.kpi:hover{background:#13171d;color:var(--text)}
-.kpi .kl{display:flex;flex-direction:column;gap:2px;min-width:0}
-.kpi .kn{font-size:12px;color:var(--muted);letter-spacing:.02em}
-.big{font-family:var(--mono);font-size:22px;font-weight:600;letter-spacing:-.02em;color:var(--text);line-height:1.3;white-space:nowrap}
-.big small{font:500 13px Inter,system-ui,sans-serif;color:var(--muted);margin-left:6px;letter-spacing:0}
-.big.WARNING{color:var(--warn)}.big.CRITICAL{color:var(--crit)}.big.UNKNOWN,.big.STALE{color:var(--muted)}
-/* 24 h strip */
-.strip{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0}
-.bars{display:flex;gap:2px}.bars i{display:block;width:5px;height:16px;border-radius:1.5px;background:var(--nodata)}
-.bars i.OK{background:var(--ok);opacity:.85}.bars i.WARNING{background:var(--warn)}.bars i.CRITICAL{background:var(--crit)}
-.bars i.UNKNOWN{background:var(--unk)}
-.strip .sc{font-size:10.5px;color:var(--dim);letter-spacing:.04em}
-.strip.sm .bars i{width:4px;height:12px}
-/* watch card */
-.wh{padding:16px 16px 6px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
-.wh .wl{display:flex;flex-direction:column;gap:2px;min-width:0}
-.wh .lab{font-size:11.5px;color:var(--warn);letter-spacing:.06em;font-weight:600}.CRITICAL .wh .lab{color:var(--crit)}
-.wh .wt{font-size:16px;font-weight:600;overflow-wrap:anywhere}.wh .ws{font-size:12.5px;color:var(--muted)}
-.wv{font-family:var(--mono);font-size:28px;font-weight:600;color:var(--warn);letter-spacing:-.02em;line-height:1.2}.CRITICAL .wv{color:var(--crit)}
-.spark{padding:6px 16px 4px}.spark svg{display:block;max-width:100%;height:auto}
-.axis{display:flex;justify-content:space-between;padding:0 16px 12px;font:11px var(--mono);color:var(--dim)}
-/* dashboard resource cards: equal height per row, one-line meta, graph pinned to the bottom */
-.watchbox{display:flex;flex-direction:column;gap:8px}
-.watchbox>.wcap{margin:0;padding:2px 4px 0;font-size:11.5px;color:var(--muted);letter-spacing:.06em;font-weight:600;text-transform:uppercase}
-.watchbox>.wcap .c{font-family:var(--mono);color:var(--dim);margin-left:6px}
-.watchbox>.wnote{padding:0 4px;font-size:12.5px;color:var(--muted)}
-.watch{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:stretch}
-.watch>.card{display:flex;flex-direction:column}
-.watch>.card .spark{margin-top:auto}
-.wh .ws{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wh .ws.wd{white-space:normal;line-height:1.4}.wh .wt{overflow-wrap:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wh{padding:14px 16px 4px}.wv{font-size:26px}
-@media(min-width:600px){.watch{grid-template-columns:repeat(2,minmax(0,1fr))}.wh .ws.wd{min-height:2.8em}}
-@media(min-width:900px){.watch{grid-template-columns:repeat(3,minmax(0,1fr))}}
-/* source summary: compact strip on wide screens */
-.sumrow{display:flex;flex-direction:column}
-@media(min-width:600px){.sumrow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.sumrow>.kpi:nth-child(2){border-top:0}.sumrow>.kpi:nth-child(even){border-left:1px solid var(--line)}}
-@media(min-width:900px){.sumrow{grid-template-columns:repeat(4,minmax(0,1fr))}.sumrow>.kpi{border-top:0;border-left:1px solid var(--line);padding:12px 14px}.sumrow .sc{display:none}.sumrow>.kpi:first-child{border-left:0}}
-/* usage rows */
-.use{display:flex;flex-direction:column;gap:6px;padding:12px 16px;border-top:1px solid var(--line)}
-.use .ut{display:flex;justify-content:space-between;gap:10px;font-size:13.5px}.use .un{color:var(--soft);overflow-wrap:anywhere}
-.use .un span{color:var(--dim)}.use .uv{font-family:var(--mono);font-weight:600;color:var(--link)}
-.track{height:4px;border-radius:2px;background:var(--track);overflow:hidden}.track i{display:block;height:100%;border-radius:2px;background:var(--link)}
-.lv-WARNING .uv,.mv.lv-WARNING{color:var(--warn)}.lv-WARNING .track i,.track i.lv-WARNING{background:var(--warn)}
-.lv-CRITICAL .uv,.mv.lv-CRITICAL{color:var(--crit)}.lv-CRITICAL .track i,.track i.lv-CRITICAL{background:var(--crit)}
-/* gaps row */
-.gaps{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 16px;border:1px dashed var(--dash);border-radius:16px;color:var(--muted);font-size:13.5px;min-height:44px}
-.gaps:hover{color:var(--soft)}.gaps .go{color:var(--link);white-space:nowrap}
-/* status badge: symbol + aria-label, colour never alone */
-.b{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;font:700 12px/1 Inter,system-ui,sans-serif;flex:none;color:var(--bg)}
-.b.OK{background:var(--ok)}.b.WARNING{background:var(--warn)}.b.CRITICAL{background:var(--crit)}
-.b.UNKNOWN,.b.STALE{background:transparent;color:var(--muted);border:1.5px dashed var(--muted)}
-.b.EXPECTED_OFFLINE,.b.MAINTENANCE{background:transparent;color:var(--dim);border:1.5px solid var(--dim)}
-.b.CLOSED{background:transparent;color:var(--dim);border:1.5px solid var(--dim);font-weight:600}
-.row.closed{opacity:.8}
-.b.GAP{background:transparent;color:var(--muted);border:1.5px dashed var(--dash);font-weight:600}
-.state{font-weight:600}.state.OK{color:var(--ok)}.state.WARNING{color:var(--warn)}.state.CRITICAL{color:var(--crit)}
-.state.UNKNOWN,.state.STALE,.state.MAINTENANCE,.state.EXPECTED_OFFLINE{color:var(--muted)}
-/* list rows */
-.row,.line{border-top:1px solid var(--line)}.list>:first-child{border-top:0}.cap+.list>:first-child{border-top:1px solid var(--line)}
-a.line{color:var(--text)}a.line:hover{background:#13171d}
-.row>summary,.line{display:grid;grid-template-columns:22px minmax(0,1fr) auto;column-gap:12px;align-items:center;padding:13px 16px;list-style:none;min-height:44px}
-.row>summary{cursor:pointer}.row>summary::-webkit-details-marker{display:none}.row[open]>summary{background:#13171d}
-.row.WARNING>summary,.line.WARNING{box-shadow:inset 3px 0 0 var(--warn)}.row.CRITICAL>summary,.line.CRITICAL{box-shadow:inset 3px 0 0 var(--crit)}
-.name{display:block;font-weight:600;overflow-wrap:anywhere;line-height:1.3}
-.sub{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--muted)}
-.row.gap .sub,.row.closed .sub{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
-.age{font:12px var(--mono);color:var(--dim);white-space:nowrap;text-align:right}
-.more{padding:4px 16px 14px 50px;font-size:14px}
-dl{display:grid;grid-template-columns:minmax(96px,max-content) minmax(0,1fr);gap:5px 14px;margin:6px 0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
-.group .names{margin:6px 0 0;padding-left:18px}
-.closed .name,.info .name{color:var(--muted)}
-.empty{padding:14px 16px;color:var(--muted);font-size:14px}
-select,button{font:inherit;font-size:14px;background:#161a20;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-height:40px;max-width:100%}
-button{cursor:pointer;border-color:#2c3540}button:hover{border-color:var(--link)}
-form{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-/* meters (detail panel) */
-.meters{display:flex;flex-direction:column;gap:7px}
-.mt{display:grid;grid-template-columns:38px minmax(0,1fr) 44px;align-items:center;gap:10px;font-size:12px;color:var(--muted)}
-.mt .track{height:4px}.mv{font:600 12.5px var(--mono);color:var(--soft);text-align:right}
-.mt.none .mv,.tm.none .mv{color:var(--dim);font-weight:500}
-.mt.none .track,.tm.none .track{background:repeating-linear-gradient(90deg,var(--track) 0 4px,transparent 4px 7px)}
-/* machine table: one line per machine; details open in a separate panel, rows never stretch */
-.mtab{width:100%;border-collapse:collapse;font-size:14px}
-.mtab th,.mtab td{padding:9px 10px;border-top:1px solid var(--line);text-align:left;vertical-align:middle;font-weight:400}
-.mtab thead th{border-top:0;padding:12px 10px 8px;font-size:11.5px;color:var(--muted);letter-spacing:.06em;font-weight:600;text-transform:uppercase;white-space:nowrap}
-.mtab th:first-child,.mtab td:first-child{padding-left:16px}.mtab th:last-child,.mtab td:last-child{padding-right:16px}
-.mtab tbody tr{position:relative}.mtab tbody tr:hover{background:#13171d}.mtab tr.sel{background:#171c23}
-.mtab tr.WARNING>:first-child{box-shadow:inset 3px 0 0 var(--warn)}.mtab tr.CRITICAL>:first-child{box-shadow:inset 3px 0 0 var(--crit)}
-.mtab .mn{min-width:0;max-width:300px}.mtab .mn a{color:var(--text);font-weight:600;overflow-wrap:anywhere}
-.mtab .mn a::after{content:"";position:absolute;inset:0}.mtab tr.sel .mn a{color:var(--link)}
-.mtab .mn .sub{max-width:300px}.mtab .kt{display:none}
-.mtab .mk{color:var(--muted);white-space:nowrap}
-.ms{white-space:nowrap}.ms .b{width:20px;height:20px;font-size:11px;margin-right:7px;vertical-align:middle}.ms .state{font-size:13px}
-.tm{display:flex;flex-direction:column;gap:4px;width:64px}.tm .mv{text-align:left}.tm .track{height:3px}
-.na{color:var(--dim);font-size:12px}
-.mtab .strip{align-items:flex-start}.mtab .sc{display:none}
-.mtab thead .num{width:84px}
-/* machine detail panel */
-.mdet{scroll-margin-top:12px}.mdet.WARNING{border-color:#3a2c12}.mdet.CRITICAL{border-color:#47201f}
-.dh{display:grid;grid-template-columns:22px minmax(0,1fr) auto;column-gap:12px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}
-.dh h2{margin:0;font-size:17px;font-weight:600;overflow-wrap:anywhere}
-.dh .close{display:inline-flex;align-items:center;min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:10px;font-size:13px;white-space:nowrap}
-.db{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:14px 16px 16px}
-.dm{display:flex;flex-direction:column;gap:12px}
-.dm .mf{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;font-size:12px;color:var(--dim)}
-.db dl{margin:0}.db form,.db p{margin-top:12px}
-/* service groups */
-.sh{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px}
-.sh .sn{display:flex;align-items:baseline;gap:10px;min-width:0;flex-wrap:wrap}.sh .st{font-weight:600;font-size:15px;overflow-wrap:anywhere}
-.sh .ss{font:12.5px var(--mono);color:var(--muted)}.sh h2{margin:0}
-.kv{display:flex;justify-content:space-between;gap:12px;padding:13px 16px;border-top:1px solid var(--line);font-size:14px}
-.kv:first-child{border-top:0}.cap+.kv{border-top:1px solid var(--line)}.kv span:first-child{color:var(--muted)}.kv span:last-child{text-align:right}
-footer{color:var(--dim);font-size:12px;padding:8px 4px 0}
-.dash,.cols{display:flex;flex-direction:column;gap:14px}
-.ph{margin:0;font-size:20px;font-weight:600;letter-spacing:-.02em;line-height:1.2;color:var(--text)}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-/* phone: the machine table becomes one compact block per machine (labels from data-l, no JS) */
-@media(max-width:699px){
- .mtab thead{display:none}.mtab,.mtab tbody{display:block}
- .mtab tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:12px;row-gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
- .mtab tbody tr:first-child{border-top:0}
- .mtab th,.mtab td{display:block;padding:0;border:0}.mtab th:first-child,.mtab td:first-child,.mtab td:last-child{padding:0}
- .mtab tr.WARNING{box-shadow:inset 3px 0 0 var(--warn)}.mtab tr.CRITICAL{box-shadow:inset 3px 0 0 var(--crit)}
- .mtab tr>:first-child{box-shadow:none!important}
- .mtab .mn{grid-column:1/3;max-width:none}.mtab .mn .sub{max-width:none}.mtab .kt{display:inline}
- .mtab .mk{display:none}.mtab .ms{grid-column:3;text-align:right}.mtab .ms .state{display:none}
- .mtab td[data-l]::before{content:attr(data-l);display:block;font-size:11px;color:var(--muted);margin-bottom:2px}
- .db dl{grid-template-columns:minmax(0,38%) minmax(0,1fr)}.dh .sub{white-space:normal}
- .tm{width:auto}.mtab .h24{grid-column:1/-1}.mtab .strip{flex-direction:row;align-items:center;gap:8px}.mtab .sc{display:inline}
-}
-@media(min-width:900px){
- .menu{display:none}.deskn{display:flex;gap:2px;flex-wrap:wrap;justify-content:flex-end}
- .deskn a{min-height:36px;padding:7px 11px;font-size:14px}
- main{padding:8px 20px 32px}
- .dash{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}.dash>.span{grid-column:1/-1}
- .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
- .hero{padding:14px 24px;gap:24px}.hero>svg{width:96px;height:96px}
- /* compact one-line list rows: name and reason side by side */
- .row>summary,.line{padding:10px 16px}
- .nb{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:16px;align-items:baseline}
- .more dl,.db dl{grid-template-columns:minmax(110px,max-content) minmax(0,1fr) minmax(110px,max-content) minmax(0,1fr)}
- .db{grid-template-columns:260px minmax(0,1fr);gap:24px}
-}
-"""
+# The stylesheet lives in panel_style.py (one design system, delimited sections).
 
 
 @dataclass(frozen=True,slots=True)
@@ -335,6 +147,37 @@ def state(value):
 def badge(value):
     raw=norm(value)
     return f'<span class="b {raw}" role="img" aria-label="{e(LABELS[raw])}" title="{e(LABELS[raw])}">{SYMBOLS[raw]}</span>'
+
+
+# Inline SVG icons (24x24, stroke only, no external assets). Decorative: the state is always in text/aria too.
+ICONS={"machines":'<rect x="3" y="4" width="18" height="6.5" rx="2"></rect><rect x="3" y="13.5" width="18" height="6.5" rx="2"></rect><path d="M7 7.25h.01M7 16.75h.01"></path>',
+       "backups":'<rect x="3" y="4" width="18" height="5" rx="1.5"></rect><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"></path>',
+       "services":'<circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"></path>',
+       "sentinel":'<path d="M12 3l7.5 3v5.5c0 4.5-3.2 8-7.5 9.5-4.3-1.5-7.5-5-7.5-9.5V6z"></path><path d="M9 12l2 2 4-4"></path>',
+       "automation":'<circle cx="12" cy="12" r="8.5"></circle><path d="M12 7.5V12l3 2"></path>',
+       "lxc":'<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"></path><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"></path>',
+       "vm":'<rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path>',
+       "host":'<rect x="4" y="3" width="16" height="18" rx="2"></rect><path d="M8 7h8M8 11h8M8 15h3"></path>',
+       "storage":'<ellipse cx="12" cy="6" rx="8" ry="3"></ellipse><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"></path>'}
+KIND_ICON={"LXC":"lxc","VM":"vm","Węzeł":"host","Storage":"storage"}
+
+
+def icon(name,level="",small=False):
+    paths=ICONS.get(name)
+    if not paths:return ""
+    tone=f" {level}" if level in ("WARNING","CRITICAL","UNKNOWN","STALE") else ""
+    return (f'<span class="ico{" sm" if small else ""}{tone}" aria-hidden="true">'
+            f'<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths}</svg></span>')
+
+
+PILL_KINDS=("OK","WARNING","CRITICAL","UNKNOWN","STALE","CLOSED","DISABLED","GAP")
+
+
+def pill(kind,label,spoken=None):
+    """Shared status pill (dot + label). The label carries the meaning; colour only tints it."""
+    assert kind in PILL_KINDS
+    extra=f' role="img" aria-label="{e(spoken)}"' if spoken else ""
+    return f'<span class="pill {kind}"{extra}><i></i>{e(label)}</span>'
 
 
 def when(value):
@@ -434,7 +277,7 @@ def meter(label,value,cached=False):
     title=f"{label} {value:.1f}%"+(" (Proxmox, z cache gościa)" if cached else "")
     label=label+"*" if cached else label
     return (f'<span class="mt lv-{level}" title="{e(title)}"><span>{e(label)}</span>'
-            f'<span class="track"><i class="lv-{level}" style="width:{value:.0f}%"></i></span><span class="mv lv-{level}">{value:.0f}%</span></span>')
+            f'<span class="track"><i class="lv-{level}" style="--w:{value/100:.2f}"></i></span><span class="mv lv-{level}">{value:.0f}%</span></span>')
 
 
 # ---------------------------------------------------------------- data
@@ -572,6 +415,7 @@ class Item:
     ram_fallback: bool = False   # mapped guest without a fresh Sentinel reading: Proxmox RAM shown instead
     values: tuple = (None,None,None)  # cpu, ram, disk percent for the machine table
     storage: bool = False
+    spark: str = ""              # compact 24 h sparkline (CPU, or "Zajęte" for storage)
 
 
 def usage_note(cpu,ram,disk,storage=False,ram_cached=False,ram_label=None):
@@ -661,7 +505,8 @@ def backup_items(backups,guest_names):
     for r in backups:
         vmid=r.get("vmid")
         guest=guest_names.get(str(vmid))
-        details=[("Stan",state(r["state"])),("Powód",reason(r.get("reason"))),
+        off=pill("DISABLED","wyłączony") if r.get("reason")=="backup_disabled" else ""
+        details=[("Stan",state(r["state"])+(" "+off if off else "")),("Powód",reason(r.get("reason"))),
                  ("Maszyna",e(f'{guest} ({vmid})' if guest else vmid)),
                  ("Zadanie",e(LABELS.get(r.get("job_outcome"),r.get("job_outcome")))),
                  ("Archiwum",e(LABELS.get(r.get("archive"),r.get("archive")))
@@ -708,7 +553,8 @@ def automation_items(automation):
             name=f'vzdump bez harmonogramu ({r.get("runs_seen")} w historii)'
         else:
             name=f'vzdump {r["plan_id"]} / {r["vmid"]}'
-        details=[("Stan",state(r["display_state"])),("Powód",reason(r["display_reason"])),("Harmonogram",e(r.get("schedule"))),
+        off=pill("DISABLED","wyłączony") if r["display_reason"]=="automation_disabled" else ""
+        details=[("Stan",state(r["display_state"])+(" "+off if off else "")),("Powód",reason(r["display_reason"])),("Harmonogram",e(r.get("schedule"))),
                  ("Termin",e(when(r.get("due_at")))),("Ostatni przebieg",e(when(r.get("last_run_at")))),
                  ("Wynik",e(r.get("last_run_status"))),("Odczyt",e(when(r["observed_at"])))]
         if external:
@@ -727,7 +573,7 @@ def event_items(events):
     items=[]
     for r in events:
         closed=r["closed_at"] is not None
-        details=[("Stan",state(r["state"])+(' <span class="muted">(zamknięty)</span>' if closed else "")),
+        details=[("Stan",state(r["state"])+(" "+pill("CLOSED","zamknięty") if closed else "")),
                  ("Powód",reason(r["reason"])),("Otwarty",e(when(r["opened_at"]))),("Zamknięty",e(when(r["closed_at"]))),
                  ("Wpływ",e(r["suppressed_by"] or "—")),("Powiadomienie",e(r["delivery_state"]))]
         items.append(Item("events",str(r["id"]),f'BMS-{r["id"]:06d} · {r["check_id"]}',"zamknięty" if closed else "aktywny",
@@ -841,22 +687,31 @@ def section_history(scheduler,section,machines_hist,now):
     return []
 
 
-def sparkline(points,now,level,label,name):
-    """24 h line of one metric with dashed 80 % / 90 % lines. points: [(observed_at, percent)]."""
-    W,H,N=318,84,96
+def sparkline(points,now,level,label,name,compact=False):
+    """24 h line of one metric with dashed 80 % / 90 % lines. points: [(observed_at, percent)].
+    v2: gradient area, round caps, markers on hours >= 80 %, one transparent hit area per hour with a native tooltip.
+    compact=True: small row sparkline on a fixed 0-100 % axis without threshold lines (they are unreadable at that size)."""
+    W,H,N=(132,34,48) if compact else (318,84,96)
     start=now-DAY
     sums=[[0.0,0] for _ in range(N)]
+    hours=[[0.0,0] for _ in range(24)]
     for at,value in points:
         if value is not None and start<=at<=now:
             b=sums[min(N-1,int((at-start)/(DAY/N)))]
             b[0]+=value;b[1]+=1
+            h=hours[min(23,int((at-start)//HOUR))]
+            h[0]+=value;h[1]+=1
     avg=[s/n if n else None for s,n in sums]
     values=[v for v in avg if v is not None]
-    lo=max(0,int((min(values+[USAGE_WARNING])-8)//10*10)) if values else 70
-    y=lambda v:round(H-(max(lo,min(100,v))-lo)/(100-lo)*H,1)
-    colour="#ff6b6b" if level=="CRITICAL" else "#f5a524"
-    parts=[f'<line x1="0" x2="{W}" y1="{y(USAGE_WARNING)}" y2="{y(USAGE_WARNING)}" stroke="#f5a524" stroke-opacity=".45" stroke-dasharray="3 4"></line>',
-           f'<line x1="0" x2="{W}" y1="{y(USAGE_CRITICAL)}" y2="{y(USAGE_CRITICAL)}" stroke="#ff6b6b" stroke-opacity=".45" stroke-dasharray="3 4"></line>']
+    lo=0 if compact else (max(0,int((min(values+[USAGE_WARNING])-8)//10*10)) if values else 70)
+    y=(lambda v:round(H-2-max(0,min(100,v))/100*(H-4),1)) if compact else (lambda v:round(H-(max(lo,min(100,v))-lo)/(100-lo)*H,1))
+    colour={"CRITICAL":"#ff6b6b","WARNING":"#f5a524"}.get(level,"#9ec5ff")
+    uid="sg"+format(zlib.crc32(f"{label}|{name}|{int(compact)}".encode()),"08x")
+    parts=[f'<defs><linearGradient id="{uid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="{colour}" stop-opacity=".34"></stop>'
+           f'<stop offset="1" stop-color="{colour}" stop-opacity="0"></stop></linearGradient></defs>']
+    if not compact:
+        parts+=[f'<line x1="0" x2="{W}" y1="{y(USAGE_WARNING)}" y2="{y(USAGE_WARNING)}" stroke="#f5a524" stroke-opacity=".45" stroke-dasharray="3 4"></line>',
+                f'<line x1="0" x2="{W}" y1="{y(USAGE_CRITICAL)}" y2="{y(USAGE_CRITICAL)}" stroke="#ff6b6b" stroke-opacity=".45" stroke-dasharray="3 4"></line>']
     # Consecutive readings are joined; a gap of more than 2 h without samples breaks the line.
     segments=[];current=[];last=None
     for i,v in enumerate(avg):
@@ -868,8 +723,8 @@ def sparkline(points,now,level,label,name):
     for seg in segments:
         pts=" ".join(f"{x},{yy}" for x,yy in seg)
         if len(seg)>1:
-            parts.append(f'<polygon points="{seg[0][0]},{H} {pts} {seg[-1][0]},{H}" fill="{colour}" fill-opacity=".10"></polygon>')
-            parts.append(f'<polyline points="{pts}" fill="none" stroke="{colour}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>')
+            parts.append(f'<polygon class="ar" points="{seg[0][0]},{H} {pts} {seg[-1][0]},{H}" fill="url(#{uid})"></polygon>')
+            parts.append(f'<polyline class="ln" pathLength="1" points="{pts}" fill="none" stroke="{colour}" stroke-width="{1.6 if compact else 2}" stroke-linejoin="round" stroke-linecap="round"></polyline>')
     # How much history there really is: from the first stored reading in the window to now.
     first=min((at for at,value in points if value is not None and start<=at<=now),default=None)
     span=now-first if first is not None else 0
@@ -877,23 +732,37 @@ def sparkline(points,now,level,label,name):
     if first is not None and span<DAY-HOUR:
         # Before the first reading there is no data: hatch it, never draw it as part of the line.
         x0=round(max(0.0,(first-start)/DAY*W),1)
-        parts.insert(0,f'<rect x="0" y="0" width="{x0}" height="{H}" fill="#1a2028" fill-opacity=".55"></rect>')
-        if x0>=90 and enough:
-            parts.append(f'<text x="{x0/2:.1f}" y="{H-8}" text-anchor="middle" fill="#6b7482" font-family="Inter, sans-serif" font-size="11">brak danych</text>')
-    if values:
+        parts.insert(1,f'<rect x="0" y="0" width="{x0}" height="{H}" fill="#1a2028" fill-opacity=".55"></rect>')
+        if x0>=(60 if compact else 90) and enough and not compact:
+            parts.append(f'<text x="{x0/2:.1f}" y="{H-8}" text-anchor="middle" fill="#7e8896" font-family="Inter, sans-serif" font-size="11">brak danych</text>')
+    if values and (enough or not compact):  # a "no data" sparkline never gets an end marker
         lx,ly=segments[-1][-1]
-        parts.append(f'<circle cx="{lx}" cy="{ly}" r="3.5" fill="{colour}"></circle>')
+        parts.append(f'<circle cx="{lx}" cy="{ly}" r="{2.4 if compact else 3.5}" fill="{colour}"></circle>')
     since=history_span(span)
     if not enough:
         text="Za mało danych"+(f" ({since})" if first is not None else "")
-        parts.append(f'<text x="{W/2}" y="{H/2+4}" text-anchor="middle" fill="#8a94a3" font-family="Inter, sans-serif" font-size="12">{e(text)}</text>')
+        if compact:
+            # existing "no data" style: hatched area and the words, never an empty gap
+            parts.insert(1,f'<rect x="0" y="0" width="{W}" height="{H}" rx="4" fill="#1a2028" fill-opacity=".55"></rect>')
+            parts.append(f'<text x="{W/2}" y="{H/2+3.5}" text-anchor="middle" fill="#8a94a3" font-family="Inter, sans-serif" font-size="10">brak danych</text>')
+        else:
+            parts.append(f'<text x="{W/2}" y="{H/2+4}" text-anchor="middle" fill="#8a94a3" font-family="Inter, sans-serif" font-size="12">{e(text)}</text>')
         spoken=f"{label} {name}: za mało danych"+(f", historia {since}" if first is not None else ", brak historii")
         trend=text
     else:
+        # Hours at or above the warning threshold are marked, then one hit area per hour carries the tooltip.
+        for i,(total,n) in enumerate(hours):
+            if n and total/n>=USAGE_WARNING:
+                mark="#ff6b6b" if total/n>=USAGE_CRITICAL else "#f5a524"
+                parts.append(f'<circle cx="{(i+.5)/24*W:.1f}" cy="{y(total/n)}" r="{2 if compact else 2.6}" fill="{mark}" stroke="#111419" stroke-width="1"></circle>')
+        for i,(total,n) in enumerate(hours):
+            tip=f"{24-i} h temu · "+(f"{total/n:.0f}%" if n else "brak danych")
+            parts.append(f'<rect class="sp-hit" x="{i/24*W:.1f}" y="0" width="{W/24:.1f}" height="{H}" fill="transparent"><title>{e(tip)}</title></rect>')
         spoken=f"{label} {name}, historia {since}: z {values[0]:.0f} do {values[-1]:.0f} procent"
         delta=values[-1]-values[0]
         trend=("Rośnie" if delta>=3 else "Spada" if delta<=-3 else "Stabilnie")+f" {since}"
-    svg=(f'<svg width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="{e(spoken)}">'+"".join(parts)+'</svg>')
+    klass=' class="spk"' if compact else ""
+    svg=(f'<svg{klass} width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="{e(spoken)}">'+"".join(parts)+'</svg>')
     return svg,trend
 
 
@@ -907,28 +776,50 @@ def history_span(seconds):
 
 
 def ring(counts,total):
-    """Status ring: OK / watch / critical / no-data arcs, the OK count in the middle."""
-    C=2*3.14159265*56
-    order=(("OK","#3ecf8e"),("WARNING","#f5a524"),("CRITICAL","#ff6b6b"),("UNKNOWN","#5b6573"))
-    parts=['<circle cx="64" cy="64" r="56" fill="none" stroke="#1a2028" stroke-width="9"></circle>']
-    present=[(k,c) for k,c in order if counts.get(k)]
-    offset=0.0
-    for key,colour in present:
-        length=counts[key]/total*C
-        if len(present)==1:
-            parts.append(f'<circle cx="64" cy="64" r="56" fill="none" stroke="{colour}" stroke-width="9" transform="rotate(-90 64 64)"></circle>')
-        else:
-            dash=max(length-3,.1)
-            parts.append(f'<circle cx="64" cy="64" r="56" fill="none" stroke="{colour}" stroke-width="9" stroke-linecap="round" '
-                         f'stroke-dasharray="{dash:.1f} {C-dash:.1f}" stroke-dashoffset="{-offset:.1f}" transform="rotate(-90 64 64)"></circle>')
-        offset+=length
+    """Status ring. One circle per colour with pathLength=100: the arcs are stacked cumulatively (longest first),
+    so every arc is a plain dash from 12 o'clock and the draw-in animates stroke-dashoffset only (CSS).
+    The centre shows the OK count; in browsers with @property it counts up, elsewhere it is the static final number."""
+    parts=['<circle class="rg t" cx="64" cy="64" r="56" transform="rotate(-90 64 64)"></circle>']
+    run=0.0
+    cumulative=[]
+    for key in ("OK","WARNING","CRITICAL","UNKNOWN"):
+        if counts.get(key):
+            run+=counts[key]/total*100
+            cumulative.append((key,min(run,100.0)))
+    for key,end in reversed(cumulative):
+        parts.append(f'<circle class="rg {key}" cx="64" cy="64" r="56" pathLength="100" stroke-dasharray="{end:.2f} 100" '
+                     f'style="--c:{end:.2f}" transform="rotate(-90 64 64)"></circle>')
     ok=counts.get("OK",0)
     middle=str(ok) if total else "?"
     spoken=(f'{ok} z {total} obiektów sprawnych, {counts.get("WARNING",0)} do obserwacji, '
             f'{counts.get("CRITICAL",0)} krytycznych, {counts.get("UNKNOWN",0)} bez danych') if total else "Brak monitorowanych obiektów: brak danych"
-    return (f'<svg width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="{e(spoken)}">'+"".join(parts)+
-            f'<text x="64" y="62" text-anchor="middle" fill="#eceff3" font-family="JetBrains Mono, monospace" font-size="30" font-weight="600">{middle}</text>'
-            f'<text x="64" y="84" text-anchor="middle" fill="#8a94a3" font-family="Inter, sans-serif" font-size="12">z {total} OK</text></svg>')
+    centre=(f'<span class="rn cu" aria-hidden="true" style="--t:{ok}"><b>{middle}</b><small>z {total} OK</small></span>' if total else
+            f'<span class="rn" aria-hidden="true"><b>{middle}</b><small>z {total} OK</small></span>')
+    return (f'<div class="ringbox"><svg width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="{e(spoken)}">'+"".join(parts)+f'</svg>{centre}</div>')
+
+
+def metric_history(store,machines,now):
+    """{object_id: [(observed_at, cpu or disk)]} for the last 24 h from stored samples (one query)."""
+    kinds={r["object_id"]:r["kind"] for r in machines}
+    out={}
+    for h in store.object_history("machines",now-DAY):
+        kind=kinds.get(h["object_id"])
+        if kind is not None:
+            out.setdefault(h["object_id"],[]).append((h["observed_at"],h["disk"] if kind=="storage" else h["cpu"]))
+    return out
+
+
+def attach_sparks(items,machines,history,now):
+    """One compact sparkline per machine item (all of them, not only those over the threshold)."""
+    by_id={r["object_id"]:r for r in machines}
+    for item in items:
+        r=by_id.get(item.object_id)
+        if r is None:continue
+        cpu,_,disk=usage(r["display_metrics"])
+        label="Zajęte" if item.storage else "CPU"
+        value=disk if item.storage else cpu
+        svg,_=sparkline(history.get(item.object_id,[]),now,capped(value) if value is not None else "OK",label,item.name,compact=True)
+        item.spark=f'<span class="sp" title="{label}, ostatnie 24 godziny">{svg}</span>'
 
 
 # ---------------------------------------------------------------- rendering
@@ -975,7 +866,7 @@ def cell_meter(label,value,cached=False):
     level=capped(value,cached)
     title=f"{label} {value:.1f}%"+(" (Proxmox, z cache gościa)" if cached else "")
     return (f'<span class="tm lv-{level}" title="{e(title)}"><span class="mv lv-{level}">{value:.0f}%{"*" if cached else ""}</span>'
-            f'<span class="track"><i class="lv-{level}" style="width:{value:.0f}%"></i></span></span>')
+            f'<span class="track"><i class="lv-{level}" style="--w:{value/100:.2f}"></i></span></span>')
 
 
 NOT_APPLICABLE='<span class="na" title="nie dotyczy">n/d</span>'
@@ -990,12 +881,27 @@ def machine_row(item,selected):
            [cell_meter("CPU",cpu),cell_meter("RAM",ram,item.ram_cached),cell_meter("Dysk",disk)])
     labels=("CPU","RAM*" if item.ram_cached else "RAM","Zajęte" if item.storage else "Dysk")
     return (f'<tr class="mr {norm(item.state)}{" sel" if sel else ""}" id="machines-{e(item.key)}">'
-            f'<th scope="row" class="mn"><a href="{e(item_href("machines",item.key))}"{current}>{e(item.name)}</a>'
-            f'<span class="sub"><span class="kt">{e(item.kind)} · </span>{sub}</span></th>'
+            f'<th scope="row" class="mn"><span class="mnw">{icon(KIND_ICON.get(item.kind,"host"),norm(item.state),small=True)}<span><a href="{e(item_href("machines",item.key))}"{current}>{e(item.name)}</a>'
+            f'<span class="sub"><span class="kt">{e(item.kind)} · </span>{sub}</span></span></span></th>'
             f'<td class="mk">{e(item.kind)}</td>'
             f'<td class="ms">{badge(item.state)}{state(item.state)}</td>'
             +"".join(f'<td data-l="{e(l)}">{c}</td>' for l,c in zip(labels,cells))
-            +f'<td class="h24">{item.strip}</td></tr>')
+            +f'<td class="h24">{item.spark}{item.strip}</td></tr>')
+
+
+WATCH_QUIET=("OK","EXPECTED_OFFLINE","MAINTENANCE")
+
+
+def machine_filter(items):
+    """'Wszystkie / Do obserwacji': two radio inputs + :has() in CSS. Purely a view toggle: no form, no URL change, no script.
+    Browsers without :has() never show the control (the rule is inside @supports) and keep the full list."""
+    watched=sum(1 for i in items if i.state not in WATCH_QUIET)
+    bar=('<div class="filter" role="group" aria-label="Filtr listy maszyn">'
+         f'<input class="sr" type="radio" name="mf" id="f-all" checked><label for="f-all">Wszystkie <b>{len(items)}</b></label>'
+         f'<input class="sr" type="radio" name="mf" id="f-warn"><label for="f-warn">Do obserwacji <b>{watched}</b></label></div>')
+    none=('<section class="card fempty"><p class="empty">Brak maszyn do obserwacji: wszystkie są sprawne lub w stanie zamierzonym.</p></section>'
+          if not watched else "")
+    return bar,none
 
 
 def machine_table(items,selected):
@@ -1005,24 +911,116 @@ def machine_table(items,selected):
     body="".join(machine_row(i,selected) for i in items)
     cached=any(i.ram_cached for i in items)
     fallback=any(i.ram_fallback for i in items)
-    return (f'<section class="card" aria-label="Lista maszyn"><table class="mtab"><caption class="sr">Maszyny: stan, zajęcie zasobów i historia 24 h</caption>'
-            f'{head}<tbody>{body}</tbody></table></section>'
+    bar,none=machine_filter(items)
+    return (f'<div class="wrap">{bar}<section class="card" aria-label="Lista maszyn"><table class="mtab"><caption class="sr">Maszyny: stan, zajęcie zasobów i historia 24 h</caption>'
+            f'{head}<tbody>{body}</tbody></table></section>{none}</div>'
             +('<p class="note">* RAM VM z Proxmox obejmuje cache gościa; sam RAM daje najwyżej stan obserwacji.</p>' if cached else "")
             +('<p class="note">Gdy brak świeżego pomiaru z gościa (Sentinel), kolumna RAM pokazuje wartość Proxmox zastępczo — '
               'nie jest to potwierdzona presja pamięci gościa.</p>' if fallback else ""))
 
 
-def machine_detail(item,now):
+RAM_SOURCE={"guest":"pomiar z gościa (Sentinel)","proxmox_fallback":"Proxmox zastępczo, brak świeżych danych z gościa (maks. obserwacja)"}
+
+
+def detail_trends(store,machine,now):
+    """Trend grid (text from sparkline(), RAM source, thresholds) and 24 h sparklines for resources at or above the watch threshold."""
+    cpu,_,disk=usage(machine["display_metrics"])
+    mv=ram_view(machine)
+    if machine["kind"]=="storage":
+        wanted=(("Zajęte","disk",disk,False),)
+    else:
+        wanted=(("CPU","cpu",cpu,False),(mv.label,"guest_ram" if mv.source=="guest" else "ram",mv.ram,mv.capped),("Dysk","disk",disk,False))
+    cells=[];sparks=[]
+    for label,column,value,cached in wanted:
+        if value is None:
+            cells.append(f'<div class="dc"><span class="lbl">{e(label)}</span><b class="mv">—</b><span class="sub">Brak danych</span></div>')
+            continue
+        if column=="guest_ram":
+            history=[(h["observed_at"],h["ram"]) for h in store.object_history("guest_memory",now-DAY,machine["object_id"])]
+        else:
+            history=[(h["observed_at"],h[column]) for h in store.object_history("machines",now-DAY,machine["object_id"])]
+        level=capped(value,cached)
+        svg,trend=sparkline(history,now,level,label,machine["name"])
+        extra=""
+        if column in ("ram","guest_ram"):
+            source=RAM_SOURCE.get(mv.source,"Proxmox, z cache gościa (maks. obserwacja)" if mv.capped else "Proxmox")
+            extra=f'<span class="sub">Źródło: {e(source)}</span>'
+        cells.append(f'<div class="dc"><span class="lbl">{e(label)}</span><b class="mv lv-{level}">{value:.0f}%</b><span class="sub">{e(trend)}</span>{extra}</div>')
+        if value>=USAGE_WARNING and not trend.startswith("Za mało danych"):
+            sparks.append(f'<div class="dsl"><b>{e(label)}</b> · {e(trend)}</div>{svg}')
+    cells.append(f'<div class="dc"><span class="lbl">Progi</span><b class="mv">{USAGE_WARNING:.0f}% / {USAGE_CRITICAL:.0f}%</b>'
+                 f'<span class="sub">obserwacja od {USAGE_WARNING:.0f}%, krytyczny od {USAGE_CRITICAL:.0f}%</span></div>')
+    return f'<div class="dgrid">{"".join(cells)}</div>'+(f'<div class="dsp">{"".join(sparks)}</div>' if sparks else "")
+
+
+def machine_detail(item,now,sparks=""):
     """Separate panel for the selected machine: details, meters and the policy form."""
     sub=e(item.note) if item.note else short_reason(item.reason)
     details=''.join(f'<dt>{e(k)}</dt><dd>{v}</dd>' for k,v in item.details)
-    return (f'<section class="card mdet {norm(item.state)}" id="szczegoly" aria-labelledby="mdet-h">'
-            f'<div class="dh">{badge(item.state)}<span class="nb2"><h2 id="mdet-h">{e(item.name)}</h2>'
-            f'<span class="sub">{e(item.kind)} · {sub} · odczyt {ago(item.observed_at,now)}</span></span>'
-            f'<a class="close" href="/machines#machines-{e(item.key)}">Zamknij</a></div>'
-            f'<div class="db"><div class="dm"><div class="meters">{"".join(item.metrics or ())}</div>'
+    level=norm(item.state)
+    pill_kind=level if level in PILL_KINDS else "DISABLED"
+    return (f'<section class="card mdet {level}" id="szczegoly" aria-labelledby="mdet-h">'
+            f'<div class="dh">{icon(KIND_ICON.get(item.kind,"host"),level)}<span class="nb2"><h2 id="mdet-h">{e(item.name)}</h2>'
+            f'<span class="hp">{badge(item.state)}{pill(pill_kind,LABELS.get(item.state,item.state))}'
+            f'<span class="sub">{e(item.kind)} · {sub} · odczyt {ago(item.observed_at,now)}</span></span></span>'
+            f'<a class="close" href="{e(row_href(item.key))}">Zamknij</a></div>'
+            f'<div class="db"><div class="dm"><div class="meters">{"".join(item.metrics or ())}</div>{sparks}'
             f'<div class="mf">Ostatnie 24 h {item.strip}</div></div>'
             f'<div><dl>{details}</dl>{item.form}</div></div></section>')
+
+
+def row_href(key):
+    """Anchor of one machine row in the machines table (highlighted with :target)."""
+    return f'/machines#machines-{quote(str(key),safe="/")}'
+
+
+def worst_metric(r):
+    """(label, value, cached) of the highest resource reading at or above the watch threshold, or None."""
+    cpu,_,disk=usage(r["display_metrics"])
+    mv=ram_view(r)
+    names=(("Zajęte",disk,False),) if r["kind"]=="storage" else (("CPU",cpu,False),(mv.label,mv.ram,mv.capped),("Dysk",disk,False))
+    hits=[(value,label,cached) for label,value,cached in names if value is not None and value>=USAGE_WARNING]
+    if not hits:return None
+    value,label,cached=max(hits)
+    return label,value,cached
+
+
+def flag_text(name,metric,state):
+    if metric is None:
+        return f"{name} · {LABELS.get(state,state)}"
+    label,value,_=metric
+    if label=="RAM z cache":
+        return f"{name} · RAM {value:.0f}% (z cache)"
+    return f"{name} · {label.lower() if label in ('Dysk','Zajęte') else label} {value:.0f}%"
+
+
+def hero_flags(items,machines_by_id,limit=8):
+    """One link per machine that is WARNING/CRITICAL now, from the already computed state (no forecast)."""
+    hot=[i for i in items if i.state in ("WARNING","CRITICAL")]
+    if not hot:return ""
+    out=[]
+    for i in hot[:limit]:
+        r=machines_by_id.get(i.object_id)
+        text=flag_text(i.name,worst_metric(r) if r else None,i.state)
+        out.append(f'<a class="flag {norm(i.state)}" href="{e(row_href(i.key))}" aria-label="{e(text)}, {e(LABELS[norm(i.state)])}">'
+                   f'<i aria-hidden="true">{SYMBOLS[norm(i.state)]}</i>{e(text)}</a>')
+    if len(hot)>limit:
+        out.append(f'<a class="flag more" href="/machines">+{len(hot)-limit} więcej</a>')
+    return f'<div class="flags" role="group" aria-label="Maszyny do obserwacji">{"".join(out)}</div>'
+
+
+def machine_list(items):
+    """Dashboard list of every machine: state, current CPU (or storage use) and its 24 h sparkline."""
+    rows=[]
+    for i in items:
+        cpu,_,disk=i.values
+        value=disk if i.storage else cpu
+        shown=f"{value:.0f}%" if value is not None else "—"
+        sub=e(i.note) if i.note else short_reason(i.reason)
+        rows.append(f'<a class="line ml {norm(i.state)}" href="{e(item_href("machines",i.key))}">{badge(i.state)}<span class="nb"><span class="name">{e(i.name)}</span>'
+                    f'<span class="sub">{e(i.kind)} · {sub}</span></span>{i.spark}'
+                    f'<span class="mv"><small>{"zajęte" if i.storage else "CPU"}</small>{shown}</span></a>')
+    return card('<div class="list">'+"".join(rows)+'</div>',css=" span",cap="Maszyny",count=len(items))
 
 
 def attention(items,now,skip_usage_warnings=False):
@@ -1076,15 +1074,18 @@ def counts_of(items):
 KPI_WORDS={"machines":"sprawnych","backups":"w terminie","services":"odpowiada","automation":"wykonanych","sentinel":"online"}
 
 
+PILL_LABEL={"OK":"Sprawny","WARNING":"Ostrzeżenie","CRITICAL":"Krytyczny","UNKNOWN":"Brak danych","STALE":"Brak danych"}
+
+
 def kpi(section,items,configured,strip_html,link=True,title=False):
     label=dict(SECTIONS)[section]
     tag,href=("a",f' href="/{section}"') if link else ("div","")
     # On a section's own page the label is the page title (h1), not a repeated small caption.
     name=f'<h1 class="ph">{e(label)}</h1>' if title else f'<span class="kn">{e(label)}</span>'
     if not configured:
-        return (f'<{tag} class="kpi"{href}><span class="kl">{name}'
+        return (f'<{tag} class="kpi"{href}>{icon(section,"UNKNOWN")}<span class="kl">{name}'
                 f'<span class="big UNKNOWN">—<small>źródło nieskonfigurowane</small></span></span>'
-                f'<span class="strip"><span class="b GAP" role="img" aria-label="Luka monitoringu: źródło nieskonfigurowane, brak odczytu">⊘</span><span class="sc">BRAK ŹRÓDŁA</span></span></{tag}>')
+                f'{pill("GAP","BRAK ŹRÓDŁA","Luka monitoringu: źródło nieskonfigurowane, brak odczytu")}<span class="fn">brak odczytu</span></{tag}>')
     counts=counts_of(items)
     total=sum(counts.values())
     values=[i.state for i in items if not i.informational]
@@ -1094,11 +1095,16 @@ def kpi(section,items,configured,strip_html,link=True,title=False):
     off=disabled_count(items)
     if not total:
         number,word="—",(f"wyłączone: {off}" if off else "brak obiektów")
+        status=pill("DISABLED","Wyłączone") if off else pill("UNKNOWN",PILL_LABEL["UNKNOWN"])
+        level="UNKNOWN"
     else:
         number=str(ok)
         if off:word+=f" · wyłączone: {off}"
-    return (f'<{tag} class="kpi"{href}><span class="kl">{name}'
-            f'<span class="big {level if level!="OK" else ""}">{e(number)}<small>{e(word)}</small></span></span>{strip_html}</{tag}>')
+        status=pill(level,PILL_LABEL[level])
+    seen=oldest(i.observed_at for i in items if not i.informational)
+    foot=f'<span class="fn">odczyt {e(hhmm(seen))}</span>' if seen is not None else ""
+    return (f'<{tag} class="kpi"{href}>{icon(section,level)}<span class="kl">{name}'
+            f'<span class="big {level if level!="OK" else ""}">{e(number)}<small>{e(word)}</small></span></span>{status}{strip_html}{foot}</{tag}>')
 
 
 def watch_cards(items,machines_by_id,store,now,covered=None):
@@ -1134,7 +1140,7 @@ def watch_cards(items,machines_by_id,store,now,covered=None):
         elif column=="guest_ram":
             trend+=" · pomiar z gościa (Sentinel)"
         meta=f'odczyt {hhmm(r["observed_at"])} · próg {threshold:.0f}%'
-        cards.append(f'<section class="card {level}"><div class="wh"><div class="wl"><span class="lab">{"KRYTYCZNE" if level=="CRITICAL" else "DO OBSERWACJI"}</span>'
+        cards.append(f'<section class="card {level}"><div class="wh"><div class="wl">{pill(level,"KRYTYCZNE" if level=="CRITICAL" else "DO OBSERWACJI")}'
                      f'<a class="wt" href="{e(item_href("machines",item.key))}" style="color:inherit" title="{e(item.name)} · {e(label)}">{e(item.name)} · {e(label)}</a>'
                      f'<span class="ws">{e(meta)}</span><span class="ws wd" title="{e(trend)}">{e(trend)}</span></div><span class="wv">{value:.0f}%</span></div>'
                      f'<div class="spark">{svg}</div><div class="axis" aria-hidden="true"><span>-24h</span><span>-12h</span><span>teraz</span></div></section>')
@@ -1160,7 +1166,7 @@ def top_usage(machines,limit=4,covered=frozenset()):
     for value,name,label,cached,_,_ in entries:
         level=capped(value,cached)
         out.append(f'<div class="use lv-{level}"><div class="ut"><span class="un">{e(name)} <span>· {e(label)}</span></span>'
-                   f'<span class="uv">{value:.0f}%</span></div><div class="track"><i style="width:{value:.0f}%"></i></div></div>')
+                   f'<span class="uv">{value:.0f}%</span></div><div class="track"><i style="--w:{max(0,min(100,value))/100:.2f}"></i></div></div>')
     return "".join(out)
 
 
@@ -1252,8 +1258,9 @@ def dashboard(scheduler,by_section,configured,machines,machines_hist,backups,act
     healthy=scheduler.healthy()
     live=('<span class="live"><i></i>NA ŻYWO</span>' if healthy else
           '<span class="live off" title="Harmonogram BMS nie zapisuje odczytów"><i></i>BEZ ODCZYTU NA ŻYWO</span>')
-    hero=(f'<section class="card hero span" aria-label="Stan ogólny: {e(LABELS[level] if level in LABELS else level)}">{ring(counts,total)}'
-          f'<div class="hx">{live}<h1 class="{level}">{e(headline)}</h1><span class="sub">{" · ".join(sub)}</span></div></section>')
+    hero=(f'<section class="card hero span" aria-label="Stan ogólny: {e(LABELS[level] if level in LABELS else level)}"><i class="acc {level}" aria-hidden="true"></i>{ring(counts,total)}'
+          f'<div class="hx">{live}<h1 class="{level}">{e(headline)}</h1><span class="sub">{" · ".join(sub)}</span>'
+          f'{hero_flags(by_section["machines"],{r["object_id"]:r for r in machines})}</div></section>')
     out=[hero]
     problems=attention(monitored,now,skip_usage_warnings=True)
     if problems:
@@ -1282,6 +1289,8 @@ def dashboard(scheduler,by_section,configured,machines,machines_hist,backups,act
                    '<div class="watch">'+"".join(tiles)+'</div></div>')
     else:
         out+=tiles
+    if configured["machines"] and by_section["machines"]:
+        out.append(machine_list(by_section["machines"]))
     gaps=monitoring_gaps(settings,configured,backups,get_automation(scheduler,now))
     if gaps:
         n=len(gaps)
@@ -1339,6 +1348,8 @@ def page(scheduler,section,csrf,channels,selected=None):
     title=dict(SECTIONS)[section]
     machines_hist=machine_history(scheduler.store,machines,now,scheduler.settings.guest_telemetry.guest_memory_max_age if scheduler.settings.guest_telemetry else 180) if section in ("dashboard","machines") else {}
     sect_strip=lambda key:strip(hourly(section_history(scheduler,key,machines_hist,now),now),dict(SECTIONS)[key],now)
+    if section in ("dashboard","machines"):
+        attach_sparks(by_section["machines"],machines,metric_history(scheduler.store,machines,now),now)
     if section=="dashboard":
         content=dashboard(scheduler,by_section,configured,machines,machines_hist,backups,active,now)
     elif section=="machines":
@@ -1351,12 +1362,13 @@ def page(scheduler,section,csrf,channels,selected=None):
         else:
             chosen=next((i for i in items if i.key==selected),None) if selected else None
             if chosen:
-                content+=machine_detail(chosen,now)
+                by_id={r["object_id"]:r for r in machines}
+                content+=machine_detail(chosen,now,detail_trends(scheduler.store,by_id[chosen.object_id],now) if chosen.object_id in by_id else "")
             elif selected:
                 content+='<p class="note" id="szczegoly">Nie znaleziono wybranej maszyny. Wybierz ją z listy.</p>'
             content+=machine_table(items,chosen.key if chosen else None)
         content+=('<p class="note">Wybierz maszynę, aby zobaczyć szczegóły i politykę oczekiwanego stanu. Dla VM dysk to główny system plików (/), '
-                  'gdy agent gościa go raportuje. „—” to brak danych, nie 0%; „n/d” — nie dotyczy. Historia 24 h: jedna kreska na godzinę, szara = brak próbek.</p>')
+                  'gdy agent gościa go raportuje. „—” to brak danych, nie 0%; „n/d” — nie dotyczy. Historia 24 h: wykres to CPU (dla storage: zajęte), pasek poniżej to jedna kreska na godzinę, szara = brak próbek.</p>')
     elif section=="backups":
         items=by_section["backups"]
         content=section_head("backups",items,configured["backups"],sect_strip("backups"))

@@ -125,7 +125,7 @@ def test_lists_put_problems_first_ok_next_and_intended_offline_last(tmp_path):
 def test_machine_rows_show_bars_and_never_draw_missing_metrics_as_zero(tmp_path):
     scheduler,_=build(tmp_path,running=(701,702),offline=(703,))
     text=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/machines",auth=AUTH).text
-    assert 'title="RAM 50.0%"' in text and 'style="width:50%"' in text
+    assert 'title="RAM 50.0%"' in text and 'style="--w:0.50"' in text
     assert 'title="CPU: brak danych"' in text and 'width:0%' not in text
     detail=TestClient(create_app(scheduler),base_url="https://fixture.invalid").get("/machines?m=fixture/qemu/701",auth=AUTH).text
     assert "2 min temu" in detail and "<time" in detail

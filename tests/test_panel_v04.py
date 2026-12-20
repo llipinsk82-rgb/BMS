@@ -122,7 +122,9 @@ def test_dashboard_links_open_the_machine_panel(tmp_path):
     text=get(scheduler,"/").text
     assert 'href="/machines?m=fixture/lxc/802#szczegoly"' in text  # attention row (CRITICAL disk)
     assert 'href="/machines?m=fixture/qemu/801#szczegoly"' in text  # watch card (RAM with cache)
-    assert "/machines#machines-" not in text
+    # row anchors are only used by the hero flags (v2); every other dashboard link still opens the detail panel
+    anchors=re.findall(r'<a ([^>]*)href="/machines#machines-',text)
+    assert text.count("/machines#machines-")==len(anchors) and all(a.startswith('class="flag ') for a in anchors)
 
 
 def test_section_pages_have_one_title_and_no_repeated_problem_card(tmp_path):
