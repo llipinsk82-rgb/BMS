@@ -238,3 +238,8 @@ def test_entrance_stagger_is_capped_and_bounded():
     assert max(delays)<=330  # rows: 11 x 30 ms; cards: 6 x 50 ms
     # longest chain: delay + duration stays under 1.6 s
     assert max(delays)/1000+.5<1.6 and ".9s .35s" in CSS and "animation:ring .9s .25s" in CSS
+
+
+def test_row_link_overlay_does_not_hide_sparkline_tooltips_for_mouse_users():
+    assert ".mtab .mn a::after{content:\"\";position:absolute;inset:0}" in CSS
+    assert "@media(hover:hover) and (pointer:fine){.mtab .sp{position:relative;z-index:1}}" in CSS

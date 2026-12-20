@@ -169,7 +169,7 @@ def test_sparkline_draws_thresholds_and_describes_itself():
     svg,trend=sparkline(points,now,"WARNING","RAM","vm-x")
     assert svg.count('stroke-dasharray="3 4"')==2 and "<polyline" in svg and "<circle" in svg
     assert 'role="img" aria-label="RAM vm-x, historia od 24 h: z 78 do 90 procent"' in svg
-    assert trend=="Rośnie od 24 h" and '<rect x="0"' not in svg  # full day: no "no data" hatch area
+    assert trend=="Rośnie od 24 h" and 'fill="#1a2028"' not in svg  # full day: no "no data" hatch area (hour hit areas are transparent rects)
     empty,trend=sparkline([],now,"WARNING","RAM","vm-x")
     assert "<polyline" not in empty and "Za mało danych" in empty and trend=="Za mało danych"
     assert 'aria-label="RAM vm-x: za mało danych, brak historii"' in empty

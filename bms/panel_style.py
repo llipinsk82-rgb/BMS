@@ -180,6 +180,8 @@ display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"
 .sumrow .strip{align-items:stretch;width:100%}.sumrow .bars{width:100%}.sumrow .bars i{flex:1;width:auto;min-width:2px;height:20px}
 .sp{display:block;line-height:0;min-width:0}.sp svg{display:block;width:100%;max-width:132px;height:auto}
 .h24 .sp{margin-bottom:6px}
+/* a mouse needs the sparkline above the row-wide link overlay so its hour tooltips can show; touch keeps the whole row tappable */
+@media(hover:hover) and (pointer:fine){.mtab .sp{position:relative;z-index:1}}
 /* hero flags: one link per machine that is WARNING/CRITICAL now */
 .flags{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
 .flag{position:relative;display:inline-flex;align-items:center;gap:7px;min-height:32px;padding:0 13px 0 10px;border-radius:999px;font-size:13px;font-weight:600;color:var(--text);
