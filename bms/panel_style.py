@@ -270,6 +270,7 @@ background:radial-gradient(60% 140% at 0% 50%,rgba(var(--cr),.16),transparent 70
 
 RESPONSIVE = """
 /* ===== RESPONSIVE ===== */
+@media(min-width:360px){.sumrow{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.sumrow>.kpi{padding:14px}.sumrow .big{font-size:26px}.sumrow .big small{display:block;margin:2px 0 0}}
 @media(min-width:600px){
  .watch{grid-template-columns:repeat(2,minmax(0,1fr))}.wh .ws.wd{min-height:2.8em}
  .sumrow{grid-template-columns:repeat(2,minmax(0,1fr))}
