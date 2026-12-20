@@ -178,6 +178,22 @@ display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"
 .strip .sc{font-size:10.5px;color:var(--dim);letter-spacing:.1em}
 .strip.sm .bars i{width:4px;height:12px}
 .sumrow .strip{align-items:stretch;width:100%}.sumrow .bars{width:100%}.sumrow .bars i{flex:1;width:auto;min-width:2px;height:20px}
+.sp{display:block;line-height:0;min-width:0}.sp svg{display:block;width:100%;max-width:132px;height:auto}
+.h24 .sp{margin-bottom:6px}
+/* hero flags: one link per machine that is WARNING/CRITICAL now */
+.flags{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+.flag{position:relative;display:inline-flex;align-items:center;gap:7px;min-height:32px;padding:0 13px 0 10px;border-radius:999px;font-size:13px;font-weight:600;color:var(--text);
+background:rgba(var(--cr,var(--unk-rgb)),.12);border:1px solid rgba(var(--cr,var(--unk-rgb)),.3)}
+.flag::before{content:"";position:absolute;inset:-6px -2px}
+.flag i{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;font:700 11px/1 Inter,system-ui,sans-serif;font-style:normal;background:rgb(var(--cr,var(--unk-rgb)));color:var(--bg)}
+.flag.WARNING{color:#ffd28a}.flag.CRITICAL{color:#ffb4b4}.flag:hover{color:var(--text);border-color:rgb(var(--cr,var(--unk-rgb)))}
+.flag.more{color:var(--soft);padding-left:13px}
+/* dashboard machine list */
+.line.ml{grid-template-columns:22px minmax(0,1fr) 132px 46px}.line.ml .mv{font-size:13px}
+/* the row opened from a link (:target) is highlighted */
+.mtab tr{scroll-margin-top:84px}
+.mtab tr:target{background-color:rgba(var(--link-rgb),.12);box-shadow:inset 0 0 0 1px rgba(var(--link-rgb),.45)}
+.mtab tr:target>:first-child{box-shadow:inset 3px 0 0 var(--link)}
 /* table: one line per machine, details open in a separate panel */
 .mtab{width:100%;border-collapse:collapse;font-size:14px}
 .mtab th,.mtab td{padding:10px 10px;border-top:1px solid var(--line);text-align:left;vertical-align:middle;font-weight:400}
@@ -258,6 +274,9 @@ background:radial-gradient(60% 140% at 0% 50%,rgba(var(--cr),.16),transparent 70
 .dm{display:flex;flex-direction:column;gap:14px}
 .dm .mf{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;font-size:12px;color:var(--dim)}
 .db dl{margin:0}.db form,.db p{margin-top:12px}
+.dgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.dc{display:flex;flex-direction:column;gap:3px;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-ctl);background:rgba(255,255,255,.025)}
+.dc .lbl{font-size:10.5px}.dc .mv{text-align:left;font-size:18px;letter-spacing:-.02em}.dc .sub{font-size:12px}
 .dsp{display:flex;flex-direction:column;gap:12px}.dsp .dsl{font-size:12px;color:var(--muted)}.dsp .dsl b{font-weight:600;color:var(--soft)}
 .dsp svg{display:block;width:100%;max-width:460px;height:auto}
 /* service groups */
@@ -277,6 +296,8 @@ RESPONSIVE = """
 }
 /* phone: the machine table becomes one compact block per machine (labels from data-l, no JS) */
 @media(max-width:699px){
+ .line.ml{grid-template-columns:22px minmax(0,1fr) 84px 42px}.line.ml .sp svg{max-width:84px}
+ .h24 .sp svg{max-width:160px}
  .mtab thead{display:none}.mtab,.mtab tbody{display:block}
  .mtab tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:12px;row-gap:10px;padding:14px 18px;border-top:1px solid var(--line)}
  .mtab tbody tr:first-child{border-top:0}
@@ -316,6 +337,11 @@ RESPONSIVE = """
 """
 
 
+def _row_stagger(limit=12):
+    """Entrance delay for the first `limit` rows only (30 ms apart); later rows enter without delay."""
+    return "\n".join(f".mtab tbody tr:nth-child({n}),.list>:nth-child({n}){{animation-delay:{(n-1)*30}ms}}" for n in range(1,limit+1))
+
+
 def _stagger():
     """Entrance delays for the first items of each group (50 ms apart, the rest share one delay)."""
     rules = []
@@ -338,10 +364,12 @@ MOTION = """
 @media(prefers-reduced-motion:no-preference){
  main>.card,main>.note,main>.wrap,main>.ptitle,.dash>:not(.sumrow),.cols>*,.watch>*,.sumrow>.kpi{animation:rise .5s cubic-bezier(.2,.7,.2,1) backwards}
  STAGGER
+ .mtab tbody tr,.list>.row,.list>.line{animation:rise .4s cubic-bezier(.2,.7,.2,1) backwards}
+ ROWSTAGGER
  .rg:not(.t){animation:ring .9s .25s cubic-bezier(.3,.7,.2,1) backwards}
  .rn.cu{animation:cnt .9s .25s cubic-bezier(.3,.7,.2,1) backwards}
  .track i{animation:grow .7s .3s cubic-bezier(.3,.7,.2,1) backwards}
- .spark .ln{animation:draw .9s .35s ease-out backwards}.spark .ar{animation:fade .6s .6s backwards}
+ .spark .ln,.sp .ln{animation:draw .9s .35s ease-out backwards}.spark .ar,.sp .ar{animation:fade .6s .6s backwards}
  .live:not(.off) i{animation:pulse 2.4s ease-in-out infinite}
  .sumrow>a.kpi:hover{transform:translateY(-3px);box-shadow:var(--shadow-up)}
  /* expanding a <details>: animated where ::details-content exists, instant elsewhere */
@@ -352,6 +380,6 @@ MOTION = """
  }
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
-""".replace("STAGGER", _stagger())
+""".replace("ROWSTAGGER", _row_stagger()).replace("STAGGER", _stagger())
 
 CSS = "".join((FONTS, TOKENS, BASE, COMPONENTS, PAGES, RESPONSIVE, MOTION))

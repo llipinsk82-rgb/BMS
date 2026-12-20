@@ -415,6 +415,7 @@ class Item:
     ram_fallback: bool = False   # mapped guest without a fresh Sentinel reading: Proxmox RAM shown instead
     values: tuple = (None,None,None)  # cpu, ram, disk percent for the machine table
     storage: bool = False
+    spark: str = ""              # compact 24 h sparkline (CPU, or "Zajęte" for storage)
 
 
 def usage_note(cpu,ram,disk,storage=False,ram_cached=False,ram_label=None):
@@ -686,10 +687,11 @@ def section_history(scheduler,section,machines_hist,now):
     return []
 
 
-def sparkline(points,now,level,label,name):
+def sparkline(points,now,level,label,name,compact=False):
     """24 h line of one metric with dashed 80 % / 90 % lines. points: [(observed_at, percent)].
-    v2: gradient area, round caps, markers on hours >= 80 %, one transparent hit area per hour with a native tooltip."""
-    W,H,N=318,84,96
+    v2: gradient area, round caps, markers on hours >= 80 %, one transparent hit area per hour with a native tooltip.
+    compact=True: small row sparkline on a fixed 0-100 % axis without threshold lines (they are unreadable at that size)."""
+    W,H,N=(132,34,48) if compact else (318,84,96)
     start=now-DAY
     sums=[[0.0,0] for _ in range(N)]
     hours=[[0.0,0] for _ in range(24)]
@@ -701,14 +703,15 @@ def sparkline(points,now,level,label,name):
             h[0]+=value;h[1]+=1
     avg=[s/n if n else None for s,n in sums]
     values=[v for v in avg if v is not None]
-    lo=max(0,int((min(values+[USAGE_WARNING])-8)//10*10)) if values else 70
-    y=lambda v:round(H-(max(lo,min(100,v))-lo)/(100-lo)*H,1)
+    lo=0 if compact else (max(0,int((min(values+[USAGE_WARNING])-8)//10*10)) if values else 70)
+    y=(lambda v:round(H-2-max(0,min(100,v))/100*(H-4),1)) if compact else (lambda v:round(H-(max(lo,min(100,v))-lo)/(100-lo)*H,1))
     colour={"CRITICAL":"#ff6b6b","WARNING":"#f5a524"}.get(level,"#9ec5ff")
-    uid="sg"+format(zlib.crc32(f"{label}|{name}".encode()),"08x")
+    uid="sg"+format(zlib.crc32(f"{label}|{name}|{int(compact)}".encode()),"08x")
     parts=[f'<defs><linearGradient id="{uid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="{colour}" stop-opacity=".34"></stop>'
-           f'<stop offset="1" stop-color="{colour}" stop-opacity="0"></stop></linearGradient></defs>',
-           f'<line x1="0" x2="{W}" y1="{y(USAGE_WARNING)}" y2="{y(USAGE_WARNING)}" stroke="#f5a524" stroke-opacity=".45" stroke-dasharray="3 4"></line>',
-           f'<line x1="0" x2="{W}" y1="{y(USAGE_CRITICAL)}" y2="{y(USAGE_CRITICAL)}" stroke="#ff6b6b" stroke-opacity=".45" stroke-dasharray="3 4"></line>']
+           f'<stop offset="1" stop-color="{colour}" stop-opacity="0"></stop></linearGradient></defs>']
+    if not compact:
+        parts+=[f'<line x1="0" x2="{W}" y1="{y(USAGE_WARNING)}" y2="{y(USAGE_WARNING)}" stroke="#f5a524" stroke-opacity=".45" stroke-dasharray="3 4"></line>',
+                f'<line x1="0" x2="{W}" y1="{y(USAGE_CRITICAL)}" y2="{y(USAGE_CRITICAL)}" stroke="#ff6b6b" stroke-opacity=".45" stroke-dasharray="3 4"></line>']
     # Consecutive readings are joined; a gap of more than 2 h without samples breaks the line.
     segments=[];current=[];last=None
     for i,v in enumerate(avg):
@@ -721,7 +724,7 @@ def sparkline(points,now,level,label,name):
         pts=" ".join(f"{x},{yy}" for x,yy in seg)
         if len(seg)>1:
             parts.append(f'<polygon class="ar" points="{seg[0][0]},{H} {pts} {seg[-1][0]},{H}" fill="url(#{uid})"></polygon>')
-            parts.append(f'<polyline class="ln" pathLength="1" points="{pts}" fill="none" stroke="{colour}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>')
+            parts.append(f'<polyline class="ln" pathLength="1" points="{pts}" fill="none" stroke="{colour}" stroke-width="{1.6 if compact else 2}" stroke-linejoin="round" stroke-linecap="round"></polyline>')
     # How much history there really is: from the first stored reading in the window to now.
     first=min((at for at,value in points if value is not None and start<=at<=now),default=None)
     span=now-first if first is not None else 0
@@ -730,15 +733,20 @@ def sparkline(points,now,level,label,name):
         # Before the first reading there is no data: hatch it, never draw it as part of the line.
         x0=round(max(0.0,(first-start)/DAY*W),1)
         parts.insert(1,f'<rect x="0" y="0" width="{x0}" height="{H}" fill="#1a2028" fill-opacity=".55"></rect>')
-        if x0>=90 and enough:
+        if x0>=(60 if compact else 90) and enough and not compact:
             parts.append(f'<text x="{x0/2:.1f}" y="{H-8}" text-anchor="middle" fill="#7e8896" font-family="Inter, sans-serif" font-size="11">brak danych</text>')
     if values:
         lx,ly=segments[-1][-1]
-        parts.append(f'<circle cx="{lx}" cy="{ly}" r="3.5" fill="{colour}"></circle>')
+        parts.append(f'<circle cx="{lx}" cy="{ly}" r="{2.4 if compact else 3.5}" fill="{colour}"></circle>')
     since=history_span(span)
     if not enough:
         text="Za mało danych"+(f" ({since})" if first is not None else "")
-        parts.append(f'<text x="{W/2}" y="{H/2+4}" text-anchor="middle" fill="#8a94a3" font-family="Inter, sans-serif" font-size="12">{e(text)}</text>')
+        if compact:
+            # existing "no data" style: hatched area and the words, never an empty gap
+            parts.insert(1,f'<rect x="0" y="0" width="{W}" height="{H}" rx="4" fill="#1a2028" fill-opacity=".55"></rect>')
+            parts.append(f'<text x="{W/2}" y="{H/2+3.5}" text-anchor="middle" fill="#8a94a3" font-family="Inter, sans-serif" font-size="10">brak danych</text>')
+        else:
+            parts.append(f'<text x="{W/2}" y="{H/2+4}" text-anchor="middle" fill="#8a94a3" font-family="Inter, sans-serif" font-size="12">{e(text)}</text>')
         spoken=f"{label} {name}: za mało danych"+(f", historia {since}" if first is not None else ", brak historii")
         trend=text
     else:
@@ -746,14 +754,15 @@ def sparkline(points,now,level,label,name):
         for i,(total,n) in enumerate(hours):
             if n and total/n>=USAGE_WARNING:
                 mark="#ff6b6b" if total/n>=USAGE_CRITICAL else "#f5a524"
-                parts.append(f'<circle cx="{(i+.5)/24*W:.1f}" cy="{y(total/n)}" r="2.6" fill="{mark}" stroke="#111419" stroke-width="1"></circle>')
+                parts.append(f'<circle cx="{(i+.5)/24*W:.1f}" cy="{y(total/n)}" r="{2 if compact else 2.6}" fill="{mark}" stroke="#111419" stroke-width="1"></circle>')
         for i,(total,n) in enumerate(hours):
             tip=f"{24-i} h temu · "+(f"{total/n:.0f}%" if n else "brak danych")
             parts.append(f'<rect class="sp-hit" x="{i/24*W:.1f}" y="0" width="{W/24:.1f}" height="{H}" fill="transparent"><title>{e(tip)}</title></rect>')
         spoken=f"{label} {name}, historia {since}: z {values[0]:.0f} do {values[-1]:.0f} procent"
         delta=values[-1]-values[0]
         trend=("Rośnie" if delta>=3 else "Spada" if delta<=-3 else "Stabilnie")+f" {since}"
-    svg=(f'<svg width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="{e(spoken)}">'+"".join(parts)+'</svg>')
+    klass=' class="spk"' if compact else ""
+    svg=(f'<svg{klass} width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="{e(spoken)}">'+"".join(parts)+'</svg>')
     return svg,trend
 
 
@@ -787,6 +796,30 @@ def ring(counts,total):
     centre=(f'<span class="rn cu" aria-hidden="true" style="--t:{ok}"><b>{middle}</b><small>z {total} OK</small></span>' if total else
             f'<span class="rn" aria-hidden="true"><b>{middle}</b><small>z {total} OK</small></span>')
     return (f'<div class="ringbox"><svg width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="{e(spoken)}">'+"".join(parts)+f'</svg>{centre}</div>')
+
+
+def metric_history(store,machines,now):
+    """{object_id: [(observed_at, cpu or disk)]} for the last 24 h from stored samples (one query)."""
+    kinds={r["object_id"]:r["kind"] for r in machines}
+    out={}
+    for h in store.object_history("machines",now-DAY):
+        kind=kinds.get(h["object_id"])
+        if kind is not None:
+            out.setdefault(h["object_id"],[]).append((h["observed_at"],h["disk"] if kind=="storage" else h["cpu"]))
+    return out
+
+
+def attach_sparks(items,machines,history,now):
+    """One compact sparkline per machine item (all of them, not only those over the threshold)."""
+    by_id={r["object_id"]:r for r in machines}
+    for item in items:
+        r=by_id.get(item.object_id)
+        if r is None:continue
+        cpu,_,disk=usage(r["display_metrics"])
+        label="Zajęte" if item.storage else "CPU"
+        value=disk if item.storage else cpu
+        svg,_=sparkline(history.get(item.object_id,[]),now,capped(value) if value is not None else "OK",label,item.name,compact=True)
+        item.spark=f'<span class="sp">{svg}</span>'
 
 
 # ---------------------------------------------------------------- rendering
@@ -853,7 +886,7 @@ def machine_row(item,selected):
             f'<td class="mk">{e(item.kind)}</td>'
             f'<td class="ms">{badge(item.state)}{state(item.state)}</td>'
             +"".join(f'<td data-l="{e(l)}">{c}</td>' for l,c in zip(labels,cells))
-            +f'<td class="h24">{item.strip}</td></tr>')
+            +f'<td class="h24">{item.spark}{item.strip}</td></tr>')
 
 
 WATCH_QUIET=("OK","EXPECTED_OFFLINE","MAINTENANCE")
@@ -886,25 +919,38 @@ def machine_table(items,selected):
               'nie jest to potwierdzona presja pamięci gościa.</p>' if fallback else ""))
 
 
-def detail_sparks(store,machine,now):
-    """24 h sparklines for the selected machine: resources at or above the watch threshold with enough stored history."""
+RAM_SOURCE={"guest":"pomiar z gościa (Sentinel)","proxmox_fallback":"Proxmox zastępczo, brak świeżych danych z gościa (maks. obserwacja)"}
+
+
+def detail_trends(store,machine,now):
+    """Trend grid (text from sparkline(), RAM source, thresholds) and 24 h sparklines for resources at or above the watch threshold."""
     cpu,_,disk=usage(machine["display_metrics"])
     mv=ram_view(machine)
     if machine["kind"]=="storage":
         wanted=(("Zajęte","disk",disk,False),)
     else:
         wanted=(("CPU","cpu",cpu,False),(mv.label,"guest_ram" if mv.source=="guest" else "ram",mv.ram,mv.capped),("Dysk","disk",disk,False))
-    out=[]
+    cells=[];sparks=[]
     for label,column,value,cached in wanted:
-        if value is None or value<USAGE_WARNING:continue  # the axis starts near the 80 % threshold: only resources from there up
+        if value is None:
+            cells.append(f'<div class="dc"><span class="lbl">{e(label)}</span><b class="mv">—</b><span class="sub">Brak danych</span></div>')
+            continue
         if column=="guest_ram":
             history=[(h["observed_at"],h["ram"]) for h in store.object_history("guest_memory",now-DAY,machine["object_id"])]
         else:
             history=[(h["observed_at"],h[column]) for h in store.object_history("machines",now-DAY,machine["object_id"])]
-        svg,trend=sparkline(history,now,capped(value,cached),label,machine["name"])
-        if trend.startswith("Za mało danych"):continue
-        out.append(f'<div class="dsl"><b>{e(label)}</b> · {e(trend)}</div>{svg}')
-    return f'<div class="dsp">{"".join(out)}</div>' if out else ""
+        level=capped(value,cached)
+        svg,trend=sparkline(history,now,level,label,machine["name"])
+        extra=""
+        if column in ("ram","guest_ram"):
+            source=RAM_SOURCE.get(mv.source,"Proxmox, z cache gościa (maks. obserwacja)" if mv.capped else "Proxmox")
+            extra=f'<span class="sub">Źródło: {e(source)}</span>'
+        cells.append(f'<div class="dc"><span class="lbl">{e(label)}</span><b class="mv lv-{level}">{value:.0f}%</b><span class="sub">{e(trend)}</span>{extra}</div>')
+        if value>=USAGE_WARNING and not trend.startswith("Za mało danych"):
+            sparks.append(f'<div class="dsl"><b>{e(label)}</b> · {e(trend)}</div>{svg}')
+    cells.append(f'<div class="dc"><span class="lbl">Progi</span><b class="mv">{USAGE_WARNING:.0f}% / {USAGE_CRITICAL:.0f}%</b>'
+                 f'<span class="sub">obserwacja od {USAGE_WARNING:.0f}%, krytyczny od {USAGE_CRITICAL:.0f}%</span></div>')
+    return f'<div class="dgrid">{"".join(cells)}</div>'+(f'<div class="dsp">{"".join(sparks)}</div>' if sparks else "")
 
 
 def machine_detail(item,now,sparks=""):
@@ -917,10 +963,64 @@ def machine_detail(item,now,sparks=""):
             f'<div class="dh">{icon(KIND_ICON.get(item.kind,"host"),level)}<span class="nb2"><h2 id="mdet-h">{e(item.name)}</h2>'
             f'<span class="hp">{badge(item.state)}{pill(pill_kind,LABELS.get(item.state,item.state))}'
             f'<span class="sub">{e(item.kind)} · {sub} · odczyt {ago(item.observed_at,now)}</span></span></span>'
-            f'<a class="close" href="/machines#machines-{e(item.key)}">Zamknij</a></div>'
+            f'<a class="close" href="{e(row_href(item.key))}">Zamknij</a></div>'
             f'<div class="db"><div class="dm"><div class="meters">{"".join(item.metrics or ())}</div>{sparks}'
             f'<div class="mf">Ostatnie 24 h {item.strip}</div></div>'
             f'<div><dl>{details}</dl>{item.form}</div></div></section>')
+
+
+def row_href(key):
+    """Anchor of one machine row in the machines table (highlighted with :target)."""
+    return f'/machines#machines-{quote(str(key),safe="/")}'
+
+
+def worst_metric(r):
+    """(label, value, cached) of the highest resource reading at or above the watch threshold, or None."""
+    cpu,_,disk=usage(r["display_metrics"])
+    mv=ram_view(r)
+    names=(("Zajęte",disk,False),) if r["kind"]=="storage" else (("CPU",cpu,False),(mv.label,mv.ram,mv.capped),("Dysk",disk,False))
+    hits=[(value,label,cached) for label,value,cached in names if value is not None and value>=USAGE_WARNING]
+    if not hits:return None
+    value,label,cached=max(hits)
+    return label,value,cached
+
+
+def flag_text(name,metric,state):
+    if metric is None:
+        return f"{name} · {LABELS.get(state,state)}"
+    label,value,_=metric
+    if label=="RAM z cache":
+        return f"{name} · RAM {value:.0f}% (z cache)"
+    return f"{name} · {label.lower() if label in ('Dysk','Zajęte') else label} {value:.0f}%"
+
+
+def hero_flags(items,machines_by_id,limit=8):
+    """One link per machine that is WARNING/CRITICAL now, from the already computed state (no forecast)."""
+    hot=[i for i in items if i.state in ("WARNING","CRITICAL")]
+    if not hot:return ""
+    out=[]
+    for i in hot[:limit]:
+        r=machines_by_id.get(i.object_id)
+        text=flag_text(i.name,worst_metric(r) if r else None,i.state)
+        out.append(f'<a class="flag {norm(i.state)}" href="{e(row_href(i.key))}" aria-label="{e(text)}, {e(LABELS[norm(i.state)])}">'
+                   f'<i aria-hidden="true">{SYMBOLS[norm(i.state)]}</i>{e(text)}</a>')
+    if len(hot)>limit:
+        out.append(f'<a class="flag more" href="/machines">+{len(hot)-limit} więcej</a>')
+    return f'<div class="flags" role="group" aria-label="Maszyny do obserwacji">{"".join(out)}</div>'
+
+
+def machine_list(items):
+    """Dashboard list of every machine: state, current CPU (or storage use) and its 24 h sparkline."""
+    rows=[]
+    for i in items:
+        cpu,_,disk=i.values
+        value=disk if i.storage else cpu
+        shown=f"{value:.0f}%" if value is not None else "—"
+        sub=e(i.note) if i.note else short_reason(i.reason)
+        rows.append(f'<a class="line ml {norm(i.state)}" href="{e(item_href("machines",i.key))}">{badge(i.state)}<span class="nb"><span class="name">{e(i.name)}</span>'
+                    f'<span class="sub">{e(i.kind)} · {sub}</span></span>{i.spark}'
+                    f'<span class="mv">{shown}<span class="sr"> {"zajęte" if i.storage else "CPU"}</span></span></a>')
+    return card('<div class="list">'+"".join(rows)+'</div>',css=" span",cap="Maszyny",count=len(items))
 
 
 def attention(items,now,skip_usage_warnings=False):
@@ -1159,7 +1259,8 @@ def dashboard(scheduler,by_section,configured,machines,machines_hist,backups,act
     live=('<span class="live"><i></i>NA ŻYWO</span>' if healthy else
           '<span class="live off" title="Harmonogram BMS nie zapisuje odczytów"><i></i>BEZ ODCZYTU NA ŻYWO</span>')
     hero=(f'<section class="card hero span" aria-label="Stan ogólny: {e(LABELS[level] if level in LABELS else level)}"><i class="acc {level}" aria-hidden="true"></i>{ring(counts,total)}'
-          f'<div class="hx">{live}<h1 class="{level}">{e(headline)}</h1><span class="sub">{" · ".join(sub)}</span></div></section>')
+          f'<div class="hx">{live}<h1 class="{level}">{e(headline)}</h1><span class="sub">{" · ".join(sub)}</span>'
+          f'{hero_flags(by_section["machines"],{r["object_id"]:r for r in machines})}</div></section>')
     out=[hero]
     problems=attention(monitored,now,skip_usage_warnings=True)
     if problems:
@@ -1188,6 +1289,8 @@ def dashboard(scheduler,by_section,configured,machines,machines_hist,backups,act
                    '<div class="watch">'+"".join(tiles)+'</div></div>')
     else:
         out+=tiles
+    if configured["machines"] and by_section["machines"]:
+        out.append(machine_list(by_section["machines"]))
     gaps=monitoring_gaps(settings,configured,backups,get_automation(scheduler,now))
     if gaps:
         n=len(gaps)
@@ -1245,6 +1348,8 @@ def page(scheduler,section,csrf,channels,selected=None):
     title=dict(SECTIONS)[section]
     machines_hist=machine_history(scheduler.store,machines,now,scheduler.settings.guest_telemetry.guest_memory_max_age if scheduler.settings.guest_telemetry else 180) if section in ("dashboard","machines") else {}
     sect_strip=lambda key:strip(hourly(section_history(scheduler,key,machines_hist,now),now),dict(SECTIONS)[key],now)
+    if section in ("dashboard","machines"):
+        attach_sparks(by_section["machines"],machines,metric_history(scheduler.store,machines,now),now)
     if section=="dashboard":
         content=dashboard(scheduler,by_section,configured,machines,machines_hist,backups,active,now)
     elif section=="machines":
@@ -1258,7 +1363,7 @@ def page(scheduler,section,csrf,channels,selected=None):
             chosen=next((i for i in items if i.key==selected),None) if selected else None
             if chosen:
                 by_id={r["object_id"]:r for r in machines}
-                content+=machine_detail(chosen,now,detail_sparks(scheduler.store,by_id[chosen.object_id],now) if chosen.object_id in by_id else "")
+                content+=machine_detail(chosen,now,detail_trends(scheduler.store,by_id[chosen.object_id],now) if chosen.object_id in by_id else "")
             elif selected:
                 content+='<p class="note" id="szczegoly">Nie znaleziono wybranej maszyny. Wybierz ją z listy.</p>'
             content+=machine_table(items,chosen.key if chosen else None)

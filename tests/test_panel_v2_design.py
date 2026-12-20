@@ -136,14 +136,105 @@ def test_settings_cards_stretch_to_one_height():
 
 
 def test_detail_sparklines_only_for_resources_at_or_above_the_threshold(tmp_path):
-    from bms.panel import detail_sparks, get_machines
+    from bms.panel import detail_trends, get_machines
     now=utc_now()
     scheduler,store=build(tmp_path)
     machines={r["object_id"]:r for r in get_machines(scheduler,now)}
-    assert detail_sparks(store,machines["fixture/qemu/801"],now)==""  # RAM 85 % but a single stored sample: "za mało danych" is skipped
-    assert detail_sparks(store,machines["fixture/storage/n1/local"],now)==""  # 40 %: below the threshold
+    # RAM 85 % but a single stored sample: the trend grid says so, no sparkline is drawn
+    grid=detail_trends(store,machines["fixture/qemu/801"],now)
+    assert 'class="dgrid"' in grid and 'class="dsp"' not in grid and "Za mało danych" in grid
+    low=detail_trends(store,machines["fixture/storage/n1/local"],now)  # 40 %: below the threshold
+    assert 'class="dsp"' not in low
 
 
 def test_tablet_table_keeps_a_readable_name_column():
     block=CSS.split("@media(min-width:700px) and (max-width:1019px){")[1].split("\n}")[0]
     assert ".mtab .mn{min-width:210px}" in block and "td.mk{display:none}" in block
+
+
+# ---------------------------------------------------------------- r2: alignment pass
+
+CSP_BYTES=b"default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+
+
+def test_no_response_contains_a_script_and_csp_is_byte_for_byte_unchanged(tmp_path):
+    scheduler,_=build(tmp_path)
+    client=TestClient(__import__("bms.web",fromlist=["create_app"]).create_app(scheduler),base_url="https://fixture.invalid")
+    from test_panel_v04 import AUTH
+    paths=["/"+k for k,_ in SECTIONS]+["/","/machines?m=fixture/qemu/801","/machines?m=nope","/nonexistent"]
+    for path in paths:
+        r=client.get(path,auth=AUTH)
+        assert b"<script" not in r.content.lower() and b"javascript:" not in r.content.lower() and b" onclick" not in r.content.lower()
+        assert r.headers["content-security-policy"].encode()==CSP_BYTES
+    denied=client.get("/")  # 401 path
+    assert denied.status_code==401 and denied.headers["content-security-policy"].encode()==CSP_BYTES and b"<script" not in denied.content
+    assert HEADERS["Content-Security-Policy"].encode()==CSP_BYTES
+
+
+def test_compact_sparkline_is_labelled_has_hit_areas_and_no_threshold_lines():
+    now=1_800_000_000.0
+    svg,_=sparkline([(now-86400+i*1800,5+i%7) for i in range(48)],now,"OK","CPU","vm-x",compact=True)
+    assert svg.startswith('<svg class="spk" width="132" height="34"') and 'role="img" aria-label="CPU vm-x, historia od 24 h' in svg
+    assert 'stroke-dasharray="3 4"' not in svg and svg.count('class="sp-hit"')==24 and 'class="ln"' in svg and 'class="ar"' in svg
+    assert 'r="2"' not in svg  # nothing at or above 80 %: no markers
+    hot,_=sparkline([(now-86400+i*1800,70+i) for i in range(48)],now,"CRITICAL","CPU","vm-y",compact=True)
+    assert 'r="2" fill="#' in hot and "<title>1 h temu · 117%" not in hot and re.search(r"<title>\d+ h temu · 9\d%</title>",hot)
+    none,_=sparkline([],now,"OK","CPU","vm-z",compact=True)
+    assert "brak danych" in none and "<polyline" not in none and 'aria-label="CPU vm-z: za mało danych, brak historii"' in none
+
+
+def test_every_machine_row_and_dashboard_list_entry_has_a_sparkline(tmp_path):
+    now=utc_now()
+    scheduler,store=build(tmp_path)
+    machines=get(scheduler,"/machines").text
+    rows=re.findall(r'<tr class="mr [^"]*" id="machines-[^"]+">(.*?)</tr>',machines,re.S)
+    assert len(rows)==4 and all('<td class="h24"><span class="sp"><svg class="spk"' in r for r in rows)
+    storage=[r for r in rows if "Zajęte" in r][0]
+    assert 'aria-label="Zajęte ' in storage  # storage uses its own metric
+    # a machine without stored history shows the existing no-data style, not an empty gap
+    assert all("brak danych" in r or "historia od" in r for r in rows)
+    dash=get(scheduler,"/").text
+    block=dash[dash.index('<h2 class="cap">Maszyny'):]
+    assert block.count('class="line ml ')==4 and block.count('<svg class="spk"')>=4
+    assert 'href="/machines?m=fixture/qemu/801#szczegoly"' in block
+
+
+def test_hero_flags_only_for_warning_and_critical_machines(tmp_path):
+    scheduler,_=build(tmp_path)
+    text=get(scheduler,"/").text
+    flags=re.search(r'<div class="flags" role="group" aria-label="Maszyny do obserwacji">(.*?)</div></div></section>',text,re.S).group(1)
+    items=re.findall(r'<a class="flag (\w+)" href="([^"]+)" aria-label="([^"]+)"><i aria-hidden="true">(.)</i>([^<]+)</a>',flags)
+    assert [i[0] for i in items]==["CRITICAL","WARNING"]  # 802 (disk 95 %), 801 (RAM 85 %); 803 has no data and is not flagged
+    crit,warn=items
+    assert crit[1]=="/machines#machines-fixture/lxc/802" and crit[4]=="hot · dysk 95%" and crit[3]=="✕"
+    assert warn[1]=="/machines#machines-fixture/qemu/801" and warn[4]=="warm · RAM 85% (z cache)" and warn[3]=="!"
+    assert crit[2]=="hot · dysk 95%, Krytyczny" and "prognoz" not in text.lower() and "pełny za" not in text
+    for _cls,href,*_ in items:  # every flag targets an existing row id
+        assert f'id="{href.split("#")[1]}"' in get(scheduler,"/machines").text
+    assert ".mtab tr:target{" in CSS
+
+
+def test_flag_text_uses_existing_labels_and_falls_back_to_the_state():
+    from bms.panel import flag_text
+    assert flag_text("hub",("Dysk",88.0,False),"WARNING")=="hub · dysk 88%"
+    assert flag_text("os2",("RAM z cache",93.0,True),"WARNING")=="os2 · RAM 93% (z cache)"
+    assert flag_text("a",("RAM gościa",91.0,False),"CRITICAL")=="a · RAM gościa 91%"
+    assert flag_text("b",None,"CRITICAL")=="b · Krytyczny"
+
+
+def test_detail_grid_has_trend_ram_source_and_thresholds_but_no_forecast(tmp_path):
+    scheduler,_=build(tmp_path)
+    text=get(scheduler,"/machines?m=fixture/qemu/801").text
+    grid=re.search(r'<div class="dgrid">(.*?)</div></div>(?=<div class="mf"|<div class="dsp")',text,re.S)
+    assert grid is not None
+    g=grid.group(1)
+    assert "Źródło: Proxmox, z cache gościa" in g and "80% / 90%" in g and "obserwacja od 80%, krytyczny od 90%" in g and "Za mało danych" in g
+    assert "prognoz" not in text.lower() and "pełny za" not in text
+
+
+def test_entrance_stagger_is_capped_and_bounded():
+    assert ".mtab tbody tr:nth-child(12)" in CSS and ".mtab tbody tr:nth-child(13)" not in CSS
+    delays=[int(d) for d in re.findall(r"animation-delay:(\d+)ms",CSS)]
+    assert max(delays)<=330  # rows: 11 x 30 ms; cards: 6 x 50 ms
+    # longest chain: delay + duration stays under 1.6 s
+    assert max(delays)/1000+.5<1.6 and ".9s .35s" in CSS and "animation:ring .9s .25s" in CSS
