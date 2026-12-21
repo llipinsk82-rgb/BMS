@@ -61,6 +61,23 @@ Recommended layout:
 | `/etc/bms/ca/` | root 0755, files 0644 | CA bundles for self-signed sources |
 | `/var/lib/bms/` | bms:bms 0700 | SQLite database |
 
+Release directory layout (one directory per release, never edited after it is built;
+`<sha12>` is the first 12 characters of the tagged commit):
+
+```text
+/opt/bms/releases/<tag>-<sha12>/
+  src/               checked-out tag (git archive of the tag)
+  venv/              virtualenv with the release installed
+  REVISION           one line: "<tag> <full sha>"
+  requirements.lock  pip freeze of the venv
+/opt/bms/current -> releases/<tag>-<sha12>   # the only thing a switch changes
+```
+
+Keep at least the previous release (the rollback target) and, ideally, one more.
+Install dependencies with a constraints file so that a release does not change
+its dependency set silently; compare `requirements.lock` with the previous
+release before switching.
+
 Run BMS as a dedicated unprivileged system user (`bms`, no login shell, no sudo).
 
 ## 4. Configuration
@@ -444,6 +461,28 @@ Panel v0.3 layout (server-rendered HTML/CSS and inline SVG, no JavaScript):
   `/static/fonts/` (public, allow-listed file names). CSP adds only
   `font-src 'self'`.
 
+Panel v0.7 additions:
+
+- Machine detail: one "Zasoby" block. Each resource (CPU, RAM, Dysk; storage
+  shows "Zajęte") is one card with its value, meter with threshold ticks,
+  24 h trend, absolute figures, a source note where the value is not plain
+  guest data (for example "RAM z cache" for a VM measured by Proxmox, or the
+  Proxmox fallback with its reason) and, from 80 %, a sparkline. The
+  thresholds are stated once below the cards. Identity fields (state, reason,
+  identifier, actual and expected state, uptime, read time) sit in a separate
+  list and do not repeat resource values. Precise one-decimal values are in the
+  meter's `title` / `aria-label`.
+- Settings, card "Powiadomienia": besides the channel state it shows two
+  read-only counters taken from the notification outbox:
+  "Nieudane powiadomienia" (state FAILED: the send ended with a non-retryable
+  error and will not be retried) and "Dostarczenie niepewne" (state UNCERTAIN:
+  it is not known whether the message arrived; it is not resent). A counter
+  above zero is amber. If the outbox cannot be read the card shows "brak
+  danych", never 0. The counters do not resend, retry or clear anything; old
+  alerts stay unsent by design. Investigate such rows from the database
+  (read-only) and the journal.
+- Touch targets: the machine-table name links are at least 44 px high.
+
 The only write action in the panel is the per-machine expected-state policy in
 Maszyny, protected by CSRF token and same-origin check. It changes BMS's own
 interpretation, not the machine.
@@ -483,6 +522,27 @@ Rollback:
    to return to a schema-6 release without losing newer data, stop BMS and run
    `DROP TABLE object_samples; PRAGMA user_version=6;` on the database instead.
 4. Start BMS and run the smoke checks.
+
+Scripted switch with automatic rollback (recommended for releases that do not
+change the schema, such as a panel-only release). An operator-owned script, kept
+outside Git, does the following as root:
+
+1. stop `bms`;
+2. switch the `current` symlink atomically to the new release
+   (`ln -sfn <new> /opt/bms/current.new && mv -T /opt/bms/current.new /opt/bms/current`);
+3. start `bms`;
+4. run a read-only check script up to 8 times, 4 s apart: `/healthz` 200 with the
+   scheduler OK, 401 without credentials, the eight panel sections answer 200
+   using the configured panel credentials (never printed);
+5. if no attempt passes: stop `bms`, switch the symlink back to the previous
+   release, start `bms` and run the same checks again, then report
+   "ROLLBACK OK" or "ROLLBACK CHECK FAILED".
+
+Manual rollback is the same two commands: point the symlink at the previous
+release directory (step 2 above) and `systemctl restart bms`, then re-run the
+checks. Rollback never touches the database, configuration, credentials,
+thresholds or CSP. When the schema version did not change (compare
+`PRAGMA user_version` before and after) no database restore is needed.
 
 Abort criteria: `/healthz` not 200 after 2 minutes, repeated restarts in the
 first 10 minutes, memory far above baseline, or any side effect on a monitored
