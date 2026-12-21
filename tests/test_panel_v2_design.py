@@ -343,3 +343,13 @@ def test_settings_outbox_read_failure_is_unknown_not_zero(tmp_path,monkeypatch):
     monkeypatch.setattr("bms.delivery.Outbox.channel_status",boom)
     text=get(scheduler,"/settings").text
     assert re.search(r'Nieudane powiadomienia</span><span>brak danych</span>',text) and 'ob">0<' not in text
+
+
+def test_machine_table_name_links_have_a_44px_touch_target_without_growing_the_row():
+    """Accessibility: the name link box is >= 44 px high (12 px padding + 20 px min-height) and the negative margin
+    returns that space, so row height and the >= 900 px layout are unchanged. The row-wide ::after hit area stays."""
+    rule=re.search(r"\.mtab \.mn a\{([^}]*)\}",CSS.split("44 px touch target",1)[1]).group(1)
+    pad=int(re.search(r"padding-block:(\d+)px",rule).group(1)); neg=int(re.search(r"margin-block:-(\d+)px",rule).group(1))
+    base=int(re.search(r"\.mtab \.mn a\{[^}]*min-height:(\d+)px",CSS).group(1))
+    assert base+2*pad>=44 and neg==pad and "min-width:44px" in rule
+    assert '.mtab .mn a::after{content:"";position:absolute;inset:0}' in CSS

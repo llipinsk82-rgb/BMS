@@ -207,6 +207,8 @@ display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"
 .mtab tr.WARNING>:first-child{box-shadow:inset 3px 0 0 var(--warn)}.mtab tr.CRITICAL>:first-child{box-shadow:inset 3px 0 0 var(--crit)}
 .mnw{display:flex;align-items:center;gap:12px;min-width:0}.mnw>span:last-child{min-width:0}
 .mtab .mn{min-width:0;max-width:340px}.mtab .mn a{color:var(--text);font-weight:600;overflow-wrap:anywhere;display:inline-block;min-height:20px}
+/* 44 px touch target without changing row height: padding grows the box, the negative margin gives the space back */
+.mtab .mn a{padding-block:12px;margin-block:-12px;min-width:44px;box-sizing:border-box}
 .mtab .mn a::after{content:"";position:absolute;inset:0}.mtab tr.sel .mn a{color:var(--link)}
 .mtab .kt{display:none}.mtab .mk{color:var(--muted);white-space:nowrap}
 .ms{white-space:nowrap}.ms .b{width:20px;height:20px;font-size:11px;margin-right:7px;vertical-align:middle}.ms .state{font-size:13px}
