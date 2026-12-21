@@ -268,19 +268,6 @@ def capped(value,cached=False):
     return ("WARNING" if cached and level==State.CRITICAL else level.value)
 
 
-def meter(label,value,cached=False):
-    """Label, 4 px bar and number. Missing data shows a dash over a dotted track, never an empty (0%) bar."""
-    if value is None:
-        return (f'<span class="mt none" title="{e(label)}: brak danych"><span>{e(label)}</span>'
-                f'<span class="track"></span><span class="mv">—</span></span>')
-    value=max(0.0,min(100.0,value))
-    level=capped(value,cached)
-    title=f"{label} {value:.1f}%"+(" (Proxmox, z cache gościa)" if cached else "")
-    label=label+"*" if cached else label
-    return (f'<span class="mt lv-{level}" title="{e(title)}"><span>{e(label)}</span>'
-            f'<span class="track"><i class="lv-{level}" style="--w:{value/100:.2f}"></i></span><span class="mv lv-{level}">{value:.0f}%</span></span>')
-
-
 # ---------------------------------------------------------------- data
 
 def guest_agents(scheduler):
