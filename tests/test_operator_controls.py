@@ -133,3 +133,19 @@ def test_policy_forms_and_agent_policy_require_current_identity(tmp_path):
         assert client.post("/operator-agent", auth=auth, data=dict(csrf=csrf, host_id="agent-1", state="offline"),
                            follow_redirects=False).status_code == 303
         assert "Offline oczekiwany" in client.get("/settings", auth=auth).text
+
+
+def test_healthz_and_settings_footer_expose_version(tmp_path):
+    from bms.version import __version__
+    password = tmp_path / "password"
+    password.write_text("fixture-password-long-enough")
+    password.chmod(0o600)
+    cfg = Settings(tmp_path / "db", panel=PanelSettings("operator", password))
+    scheduler = build_scheduler(cfg, Store(cfg.database))
+    auth = ("operator", "fixture-password-long-enough")
+    with TestClient(create_app(scheduler), base_url="https://fixture.invalid") as client:
+        body = client.get("/healthz").json()  # no authentication needed
+        assert {"ok", "scheduler", "configured_checks", "monitoring_configured"} <= set(body)  # existing keys kept
+        assert body["version"] == __version__ and "release" in body
+        assert f"BMS {__version__}" in client.get("/settings", auth=auth).text
+        assert f"BMS {__version__}" not in client.get("/dashboard", auth=auth).text
