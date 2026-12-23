@@ -66,3 +66,19 @@ def agent_settings(cfg, overrides):
     online.update(k for k, v in overrides.items() if v == "online")
     offline.update(k for k, v in overrides.items() if v == "offline")
     return replace(cfg, expected_online=tuple(sorted(online)), expected_offline=tuple(sorted(offline)))
+
+
+def changes(old, new):
+    """Non-secret, bounded description of what an operator save changed (for the audit log)."""
+    out = []
+    for key in sorted(set(old["policies"]) | set(new["policies"])):
+        before, after = old["policies"].get(key), new["policies"].get(key)
+        if before != after:
+            fields = sorted(f for f in (after or before) if (before or {}).get(f) != (after or {}).get(f))
+            out.append("check %s: %s" % (key, ", ".join("%s=%r" % (f, (after or {}).get(f)) for f in fields)))
+    for key in sorted(set(old["agents"]) | set(new["agents"])):
+        if old["agents"].get(key) != new["agents"].get(key):
+            out.append("agent %s: state=%r" % (key, new["agents"].get(key)))
+    if old["retention_days"] != new["retention_days"]:
+        out.append("retention_days=%r" % (new["retention_days"],))
+    return out

@@ -133,3 +133,24 @@ def test_policy_forms_and_agent_policy_require_current_identity(tmp_path):
         assert client.post("/operator-agent", auth=auth, data=dict(csrf=csrf, host_id="agent-1", state="offline"),
                            follow_redirects=False).status_code == 303
         assert "Offline oczekiwany" in client.get("/settings", auth=auth).text
+
+
+def test_operator_changes_are_written_to_the_audit_log(tmp_path, caplog):
+    import logging
+    cfg = Settings(tmp_path / "db", sentinel=SentinelSettings("fixture", "https://fixture.invalid", tmp_path / "token"))
+    scheduler = build_scheduler(cfg, Store(cfg.database))
+    data = {"policies": {"fixture": {"enabled": True, "failures": 4, "recoveries": 2,
+            "dependencies": [], "maintenance_until": 0, "interval": 70}},
+            "agents": {"agent-1": "offline"}, "retention_days": 14}
+    with caplog.at_level(logging.INFO, logger="bms.operator"):
+        scheduler.apply_operator_settings(data, persist=True)
+        scheduler.apply_operator_settings(data, persist=True)
+        with pytest.raises(ValueError):
+            scheduler.apply_operator_settings(dict(data, retention_days=0), persist=True)
+    lines = [r.getMessage() for r in caplog.records if r.name == "bms.operator"]
+    assert len(lines) == 4  # three changes then one "no effective change"; the rejected save logs nothing
+    assert any("check fixture:" in x and "failures=4" in x and "interval=70" in x for x in lines)
+    assert "operator settings saved: agent agent-1: state='offline'" in lines
+    assert "operator settings saved: retention_days=14" in lines
+    assert lines[-1].endswith("no effective change")
+    assert not any("token" in x.lower() or "password" in x.lower() for x in lines)
