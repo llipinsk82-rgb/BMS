@@ -133,3 +133,31 @@ def test_policy_forms_and_agent_policy_require_current_identity(tmp_path):
         assert client.post("/operator-agent", auth=auth, data=dict(csrf=csrf, host_id="agent-1", state="offline"),
                            follow_redirects=False).status_code == 303
         assert "Offline oczekiwany" in client.get("/settings", auth=auth).text
+
+
+def test_settings_page_shows_disabled_alerts_maintenance_and_ignored_settings(tmp_path):
+    import time
+    password = tmp_path / "password"
+    password.write_text("fixture-password-long-enough")
+    password.chmod(0o600)
+    cfg = Settings(tmp_path / "db", panel=PanelSettings("operator", password),
+                   sentinel=SentinelSettings("fixture", "https://fixture.invalid", tmp_path / "token"),
+                   incidents=(IncidentPolicy("fixture"),))
+    store = Store(cfg.database)
+    scheduler = build_scheduler(cfg, store)
+    auth = ("operator", "fixture-password-long-enough")
+    row = {"enabled": True, "failures": 3, "recoveries": 2, "dependencies": [], "maintenance_until": 0, "interval": 60}
+    with TestClient(create_app(scheduler), base_url="https://fixture.invalid") as client:
+        assert "zmiany-operatora" not in client.get("/settings", auth=auth).text
+        scheduler.apply_operator_settings({"policies": {"fixture": dict(row, enabled=False)}, "agents": {}, "retention_days": None}, persist=True)
+        text = client.get("/settings", auth=auth).text
+        assert "zmiany-operatora" in text and "wyłączone przez operatora dla: fixture" in text
+        scheduler.apply_operator_settings({"policies": {"fixture": dict(row, maintenance_until=time.time() + 3600)}, "agents": {}, "retention_days": None}, persist=True)
+        text = client.get("/settings", auth=auth).text
+        assert "Alerty wstrzymane" in text and "wyłączone przez operatora" not in text
+    with store.connection() as db:
+        db.execute("UPDATE metadata SET value='{not json' WHERE key='operator_settings_v1'")
+    broken = build_scheduler(cfg, Store(cfg.database))
+    assert broken.operator_settings_error == "JSONDecodeError" and "fixture" in broken.incident_policies
+    with TestClient(create_app(broken), base_url="https://fixture.invalid") as client:
+        assert "NIE obowiązują" in client.get("/settings", auth=auth).text

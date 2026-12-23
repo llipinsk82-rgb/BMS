@@ -27,10 +27,12 @@ class Scheduler:
         self.base_specs = {key: spec for key, (spec, _) in self.checks.items()}
         self.base_policies = dict(self.incident_policies)
         self.operator_settings = {"policies": {}, "agents": {}, "retention_days": None}
+        self.operator_settings_error = None
         try:
             data = operator_settings.read(store)
             self.apply_operator_settings(data)
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError) as exc:
+            self.operator_settings_error = type(exc).__name__
             log.error("Invalid operator settings; using file configuration")
         for spec, _ in self.checks.values():
             store.register(spec)

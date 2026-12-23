@@ -6,6 +6,27 @@ from .incidents import IncidentPolicy
 from .models import utc_now
 
 
+def overrides_notice(scheduler, e):
+    """Make operator overrides that weaken or bypass alerting visible (no state change)."""
+    rows = []
+    if getattr(scheduler, "operator_settings_error", None):
+        rows.append('<p class="note"><span class="WARNING ob">Uwaga</span> Zapisane ustawienia operatora są nieprawidłowe i NIE obowiązują '
+                    '(działa plik konfiguracji). Kolejny zapis formularza je nadpisze.</p>')
+    policies = scheduler.operator_settings["policies"]
+    off = sorted(k for k, row in policies.items() if not row["enabled"])
+    if off:
+        rows.append('<p class="note"><span class="WARNING ob">Wyłączone</span> Incydenty i powiadomienia wyłączone przez operatora dla: '
+                    + ", ".join(e(k) for k in off) + '. Stany tych kontroli nadal są widoczne, ale alert nie zostanie wysłany.</p>')
+    now = utc_now()
+    quiet = sorted(k for k, p in scheduler.incident_policies.items() if p.maintenance_until > now)
+    if quiet:
+        rows.append('<p class="note"><span class="WARNING ob">Konserwacja</span> Alerty wstrzymane do czasu końca konserwacji dla: '
+                    + ", ".join(e(k) for k in quiet) + '.</p>')
+    if not rows:
+        return ""
+    return '<section class="card" id="zmiany-operatora"><h2 class="cap">Zmiany operatora w mocy</h2>' + "".join(rows) + '</section>'
+
+
 def render(scheduler, csrf, escape, agents):
     e = escape
     hidden = f'<input type="hidden" name="csrf" value="{e(csrf)}">'
@@ -47,7 +68,7 @@ def render(scheduler, csrf, escape, agents):
             f'<select name="state">{options}</select></label> <button type="submit">Zapisz</button></form>')
     telegram = ('<form method="post" action="/operator-telegram-test">'+hidden+
                 '<button type="submit">Wyślij test Telegram</button></form>') if scheduler.settings.telegram else ""
-    return (f'<section class="card"><h2 class="cap">Historia lokalna</h2>{retention}</section>'
+    return (overrides_notice(scheduler, e) + f'<section class="card"><h2 class="cap">Historia lokalna</h2>{retention}</section>'
             f'<section class="card"><h2 class="cap">Profile kontroli i incydentów</h2>'
             '<p class="note">Zmiany dotyczą wyłącznie BMS. Zależności muszą wskazywać istniejące kontrole.</p>'
             + "".join(checks) + '</section><section class="card"><h2 class="cap">Oczekiwany stan agentów</h2>'
