@@ -42,7 +42,7 @@ def test_machine_policy_requires_csrf_and_escapes_names(tmp_path):
     key="fixture/qemu/731"
     store.apply_inventory("fixture",[InventoryObject(key,"qemu","<script>alert(1)</script>")],utc_now(),
                           observations={key:("running",{})})
-    with TestClient(create_app(scheduler),base_url="https://fixture.invalid") as client:
+    with TestClient(create_app(scheduler),base_url="https://fixture.invalid",headers={"origin":"https://fixture.invalid"}) as client:
         auth=("operator","synthetic-long-password")
         assert "&lt;script&gt;" in client.get("/machines",auth=auth).text
         r=client.get("/machines?m="+key,auth=auth)  # the policy form lives in the detail panel
