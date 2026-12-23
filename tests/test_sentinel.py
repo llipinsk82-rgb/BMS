@@ -9,6 +9,31 @@ from bms.runtime import build_scheduler
 from bms.config import Settings
 
 
+@pytest.mark.parametrize("expected,actual,heartbeat,state,reason", [
+    ("online", "online", 995, State.OK, "agent_online"),
+    ("online", "offline", 995, State.CRITICAL, "agent_offline"),
+    ("online", "online", 700, State.STALE, "agent_heartbeat_stale"),
+    ("offline", "offline", 995, State.EXPECTED_OFFLINE, "expected_offline"),
+    ("offline", "online", 995, State.WARNING, "agent_unexpected_online"),
+    ("offline", "online", 700, State.STALE, "agent_heartbeat_stale"),
+    ("offline", "reconnecting", 995, State.UNKNOWN, "agent_state_unknown"),
+    ("pending", "online", 995, State.UNKNOWN, "policy_pending"),
+])
+def test_agent_actual_state_and_expectation_are_separate(tmp_path, expected, actual, heartbeat, state, reason):
+    cfg=SentinelSettings("fixture", "https://fixture.invalid", tmp_path/"credential",
+        expected_online=("one",) if expected=="online" else (),
+        expected_offline=("one",) if expected=="offline" else ())
+    agent=dict(host_id="one", actual_status=actual, last_seen_at=heartbeat)
+    assert assess_agent(agent,cfg,1000,observed_at=999)==(state,reason)
+    assert assess_agent(agent,cfg,1000,source_available=False,observed_at=999)[0]==State.UNKNOWN
+    assert assess_agent(agent,cfg,1000,observed_at=700)[0]==State.STALE
+
+
+def test_unexpected_online_has_readable_panel_reason():
+    from bms.panel import reason
+    assert "Agent online, oczekiwano offline" in reason("agent_unexpected_online")
+
+
 def test_agent_snapshot_and_source_loss(tmp_path):
     cfg=SentinelSettings("fixture-sentinel","https://fixture.invalid",tmp_path/"credential",
                          expected_online=("fixture-1",),expected_offline=("fixture-2",))
