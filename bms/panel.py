@@ -1329,6 +1329,32 @@ def outbox_problems(scheduler):
     return {"FAILED":status.get("FAILED",0),"UNCERTAIN":status.get("UNCERTAIN",0)}
 
 
+OUTBOX_CLASS={"FAILED":"błąd wysyłki (przyczyna nie jest zapisywana)","UNCERTAIN":"wynik wysyłki nieznany"}
+
+
+def outbox_recent(scheduler,limit=20):
+    """Newest FAILED/UNCERTAIN outbox rows: time, channel, check, event, reason class. No bodies, no secrets.
+    None = unknown (read failure). Telegram is the only outbox channel."""
+    try:
+        with scheduler.store.connection() as db:
+            rows=db.execute("SELECT o.created_at,o.state,o.event,o.attempts,i.check_id FROM notification_outbox o "
+                            "JOIN incidents i ON i.id=o.incident_id WHERE o.state IN ('FAILED','UNCERTAIN') "
+                            "ORDER BY o.created_at DESC,o.id DESC LIMIT ?",(limit,)).fetchall()
+    except sqlite3.Error:
+        return None
+    return [dict(zip(("created_at","state","event","attempts","check_id"),r)) for r in rows]
+
+
+def outbox_section(rows):
+    if rows is None:return '<section class="card" id="outbox-lista"><p class="note">Lista nieudanych powiadomień: brak danych.</p></section>'
+    if not rows:return ""
+    items="".join(f'<li>{e(when(r["created_at"]))} · Telegram · {e(r["check_id"])} · {e(r["event"])} — '
+                  f'{e(OUTBOX_CLASS.get(r["state"],r["state"]))}, prób: {int(r["attempts"])}</li>' for r in rows)
+    return ('<section class="card" id="outbox-lista"><h2 class="cap">Nieudane i niepewne powiadomienia</h2>'
+            '<p class="note">Najwyżej 20 ostatnich, bez treści wiadomości. Tylko odczyt, bez ponawiania.</p>'
+            f'<ul class="note">{items}</ul></section>')
+
+
 def page(scheduler,section,csrf,channels,selected=None):
     now=utc_now()
     settings=scheduler.settings
@@ -1444,7 +1470,7 @@ def page(scheduler,section,csrf,channels,selected=None):
         gaps=monitoring_gaps(settings,configured,backups,get_automation(scheduler,now))
         from .panel_controls import render
         content=('<div class="cols">'+card(notify,cap="Powiadomienia")+card(kv(sources),cap="Źródła danych")+card(kv(thresholds),cap="Progi zajęcia zasobów")
-                 +'</div>'+f'<section class="card" id="luki"><h2 class="cap">Luki monitoringu<span class="c">{len(gaps)}</span></h2>{gap_list(gaps)}</section>'
+                 +'</div>'+outbox_section(outbox_recent(scheduler))+f'<section class="card" id="luki"><h2 class="cap">Luki monitoringu<span class="c">{len(gaps)}</span></h2>{gap_list(gaps)}</section>'
                  +'<p class="note">Konfiguracja źródeł i sekretów jest przechowywana lokalnie. Politykę oczekiwanego stanu maszyny można zmienić w zakładce Maszyny, '
                  'o ile nie jest ustawiona w pliku konfiguracji.</p>')
         content+=render(scheduler,csrf,e,get_agents(scheduler,now))
