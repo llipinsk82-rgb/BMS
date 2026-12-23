@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from .scheduler import Scheduler
 from .delivery import Outbox, delivery_once, watchdog_once, worker_loop
 from .panel import install_panel
+from .version import __version__, release
 
 
 def create_app(scheduler: Scheduler) -> FastAPI:
@@ -37,7 +38,8 @@ def create_app(scheduler: Scheduler) -> FastAPI:
         ok = scheduler.healthy()
         return JSONResponse({"ok": ok, "scheduler": "OK" if ok else "UNKNOWN",
                              "configured_checks": len(scheduler.checks),
-                             "monitoring_configured": bool(scheduler.checks)}, status_code=200 if ok else 503)
+                             "monitoring_configured": bool(scheduler.checks),
+                             "version": __version__, "release": release()}, status_code=200 if ok else 503)
 
     install_panel(app,scheduler)
     return app

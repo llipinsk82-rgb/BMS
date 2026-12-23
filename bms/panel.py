@@ -1329,6 +1329,14 @@ def outbox_problems(scheduler):
     return {"FAILED":status.get("FAILED",0),"UNCERTAIN":status.get("UNCERTAIN",0)}
 
 
+def version_note(section):
+    """Running version in the Settings footer only (no extra privileges, no secrets)."""
+    if section!="settings":return ""
+    from .version import __version__,release
+    label=release()
+    return f'<br>BMS {e(__version__)}'+(f' · wydanie {e(label)}' if label else '')
+
+
 def page(scheduler,section,csrf,channels,selected=None):
     now=utc_now()
     settings=scheduler.settings
@@ -1456,7 +1464,7 @@ def page(scheduler,section,csrf,channels,selected=None):
             f'<nav class="deskn" aria-label="Nawigacja">{links}</nav>'
             f'<details class="menu"><summary aria-label="Menu: {e(title)}">{MENU_ICON}</summary><nav aria-label="Nawigacja mobilna">{links}</nav></details></header>'
             f'<main>{heading}{content}'
-            '<footer>Tryb monitorowania: odczyt i powiadomienia. Bez automatycznych napraw.</footer></main></body></html>')
+            f'<footer>Tryb monitorowania: odczyt i powiadomienia. Bez automatycznych napraw.{version_note(section)}</footer></main></body></html>')
 
 
 FONT_DIR=Path(__file__).resolve().parent/"static"/"fonts"
