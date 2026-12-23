@@ -58,7 +58,7 @@ REASONS={"no_observation":"Nie wykonano jeszcze kontroli.","observation_stale":"
          "service_ca_unavailable":"Brak pliku CA dla kontroli.","http_response_too_large":"Odpowiedź HTTP zbyt duża do oceny.",
          "service_contract_error":"Błąd wykonania kontroli.","backup_observation_stale":"Odczyt kopii jest nieaktualny.",
          "sentinel_snapshot_stale":"Odczyt z Hubu jest nieaktualny.","agent_offline":"Agent offline.",
-         "agent_online":"Agent online.","agent_heartbeat_stale":"Heartbeat agenta jest nieaktualny.",
+         "agent_online":"Agent online.","agent_unexpected_online":"Agent online, oczekiwano offline.","agent_heartbeat_stale":"Heartbeat agenta jest nieaktualny.",
          "agent_state_unknown":"Nieznany stan agenta.","agent_revoked":"Agent odwołany.","agent_disabled":"Agent wyłączony.","expected_offline":"Planowo wyłączony.",
          "sentinel_inventory_unavailable":"Lista agentów niedostępna.",
          "guest_telemetry_received":"Telemetria gości odebrana.","guest_telemetry_partial":"Telemetria gości odebrana częściowo.",
