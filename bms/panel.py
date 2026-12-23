@@ -25,6 +25,7 @@ from .models import State, utc_now, validate_id
 from .inventory import machine_state, usage, usage_state, usage_level, ram_includes_cache, USAGE_WARNING, USAGE_CRITICAL
 from .guest_memory import memory_view
 from .adapters.sentinel import assess_agent
+from .operator_settings import agent_settings
 from .panel_style import CSS
 
 SECTIONS=(("dashboard","Pulpit"),("machines","Maszyny"),("backups","Kopie zapasowe"),
@@ -357,8 +358,8 @@ def get_automation(scheduler,now):
 
 
 def get_agents(scheduler,now):
-    cfg=scheduler.settings.sentinel
-    if not cfg: return []
+    if not scheduler.settings.sentinel: return []
+    cfg=agent_settings(scheduler.settings.sentinel,scheduler.operator_settings["agents"])
     result=[]
     for row in scheduler.store.agents(cfg.source_id):
         st,why=assess_agent(row,cfg,now,source_available=row["source_available"],observed_at=row["observed_at"])
@@ -1454,10 +1455,12 @@ def page(scheduler,section,csrf,channels,selected=None):
                 +'<p class="note" id="outbox">Nieudane: wysyłka zakończyła się błędem i nie będzie ponawiana. Niepewne: nie wiadomo, czy wiadomość dotarła. '
                 'To tylko licznik. Stare alerty nie są wysyłane ponownie.</p>')
         gaps=monitoring_gaps(settings,configured,backups,get_automation(scheduler,now))
+        from .panel_controls import render
         content=('<div class="cols">'+card(notify,cap="Powiadomienia")+card(kv(sources),cap="Źródła danych")+card(kv(thresholds),cap="Progi zajęcia zasobów")
                  +'</div>'+f'<section class="card" id="luki"><h2 class="cap">Luki monitoringu<span class="c">{len(gaps)}</span></h2>{gap_list(gaps)}</section>'
                  +'<p class="note">Konfiguracja źródeł i sekretów jest przechowywana lokalnie. Politykę oczekiwanego stanu maszyny można zmienić w zakładce Maszyny, '
                  'o ile nie jest ustawiona w pliku konfiguracji.</p>')
+        content+=render(scheduler,csrf,e,get_agents(scheduler,now))
     links=nav_links(section,counts)
     heading=f'<h1 class="ptitle">{e(title)}</h1>' if section=="settings" else ''
     return ('<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -1514,6 +1517,89 @@ def install_panel(app,scheduler):
         selected=request.query_params.get("m") if section=="machines" else None
         if selected is not None and not 0<len(selected)<=200:selected=None
         return HTMLResponse(page(scheduler,section,csrf,getattr(app.state,"channels",{}),selected),headers=HEADERS)
+    async def operator_form(request, required, optional=()):
+        if not authorized(request,cfg):
+            return None,denied()
+        origin=request.headers.get("origin")
+        allowed={str(request.base_url).rstrip("/")} | ({cfg.public_origin} if cfg.public_origin else set())
+        if origin is not None and origin not in allowed:
+            return None,PlainTextResponse("Odmowa.",status_code=403,headers=HEADERS)
+        if request.headers.get("content-type","").split(";")[0]!="application/x-www-form-urlencoded":
+            return None,PlainTextResponse("Nieprawidłowe dane.",status_code=400,headers=HEADERS)
+        buf=bytearray()
+        async for chunk in request.stream():
+            if len(buf)+len(chunk)>8192:
+                return None,PlainTextResponse("Nieprawidłowe dane.",status_code=400,headers=HEADERS)
+            buf.extend(chunk)
+        try:
+            form=parse_qs(buf.decode(),strict_parsing=True,keep_blank_values=True,max_num_fields=16)
+            if not set(required)|{"csrf"} <= set(form) or set(form)-set(required)-set(optional)-{"csrf"} or any(len(v)!=1 for v in form.values()):
+                raise ValueError("invalid form")
+            form={k:v[0] for k,v in form.items()}
+            if not hmac.compare_digest(form.pop("csrf").encode(),csrf.encode()):
+                return None,PlainTextResponse("Odmowa.",status_code=403,headers=HEADERS)
+            return form,None
+        except (ValueError,UnicodeError):
+            return None,PlainTextResponse("Nieprawidłowe dane.",status_code=400,headers=HEADERS)
+
+    @app.post("/operator-policy")
+    async def operator_policy(request: Request):
+        from .panel_controls import update_policy
+        form,error=await operator_form(request,("check_id","interval","failures","recoveries","dependencies","until"),("enabled",))
+        if error: return error
+        try:
+            update_policy(scheduler,form)
+        except (ValueError,KeyError,OverflowError,sqlite3.Error):
+            return PlainTextResponse("Nieprawidłowe ustawienia kontroli.",status_code=400,headers=HEADERS)
+        return RedirectResponse("/settings",status_code=303,headers=HEADERS)
+
+    @app.post("/operator-retention")
+    async def operator_retention(request: Request):
+        from copy import deepcopy
+        form,error=await operator_form(request,("days",))
+        if error: return error
+        try:
+            data=deepcopy(scheduler.operator_settings)
+            data["retention_days"]=int(form["days"])
+            scheduler.apply_operator_settings(data,persist=True)
+        except (ValueError,KeyError,sqlite3.Error):
+            return PlainTextResponse("Nieprawidłowa retencja.",status_code=400,headers=HEADERS)
+        return RedirectResponse("/settings",status_code=303,headers=HEADERS)
+
+    @app.post("/operator-agent")
+    async def operator_agent(request: Request):
+        from .panel_controls import update_agent
+        form,error=await operator_form(request,("host_id","state"))
+        if error: return error
+        try:
+            update_agent(scheduler,form)
+        except (ValueError,KeyError,sqlite3.Error):
+            return PlainTextResponse("Nieprawidłowa polityka agenta.",status_code=400,headers=HEADERS)
+        return RedirectResponse("/settings",status_code=303,headers=HEADERS)
+
+    last_test=[0.0]
+    @app.post("/operator-telegram-test")
+    async def operator_telegram_test(request: Request):
+        import asyncio
+        import time
+        from .runtime import read_secret
+        from .delivery import send_telegram,format_test_message
+        _,error=await operator_form(request,())
+        if error: return error
+        config=scheduler.settings.telegram
+        if config is None:
+            return PlainTextResponse("Telegram nie jest skonfigurowany.",status_code=409,headers=HEADERS)
+        if time.monotonic()-last_test[0]<60:
+            return PlainTextResponse("Odczekaj minutę przed kolejnym testem.",status_code=429,headers=HEADERS)
+        last_test[0]=time.monotonic()
+        try:
+            token,chat=read_secret(config.token_file),read_secret(config.chat_id_file)
+            result=await asyncio.to_thread(send_telegram,token,chat,format_test_message(),config.timeout)
+        except (ValueError,OSError):
+            return PlainTextResponse("Brak danych dostępu Telegram.",status_code=409,headers=HEADERS)
+        return PlainTextResponse("Test wysłany." if result.status=="SENT" else "Nie potwierdzono wysyłki testu.",
+                                 status_code=200 if result.status=="SENT" else 502,headers=HEADERS)
+
     @app.post("/machine-policy")
     async def change_policy(request: Request):
         if not authorized(request,cfg):return denied()
