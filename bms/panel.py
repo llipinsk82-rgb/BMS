@@ -59,7 +59,7 @@ REASONS={"no_observation":"Nie wykonano jeszcze kontroli.","observation_stale":"
          "service_contract_error":"Błąd wykonania kontroli.","backup_observation_stale":"Odczyt kopii jest nieaktualny.",
          "sentinel_snapshot_stale":"Odczyt z Hubu jest nieaktualny.","agent_offline":"Agent offline.",
          "agent_online":"Agent online.","agent_heartbeat_stale":"Heartbeat agenta jest nieaktualny.",
-         "agent_state_unknown":"Nieznany stan agenta.","agent_revoked":"Agent odwołany.","expected_offline":"Planowo wyłączony.",
+         "agent_state_unknown":"Nieznany stan agenta.","agent_revoked":"Agent odwołany.","agent_disabled":"Agent wyłączony.","expected_offline":"Planowo wyłączony.",
          "sentinel_inventory_unavailable":"Lista agentów niedostępna.",
          "guest_telemetry_received":"Telemetria gości odebrana.","guest_telemetry_partial":"Telemetria gości odebrana częściowo.",
          "guest_telemetry_unauthorized":"Telemetria gości: brak autoryzacji.","guest_telemetry_unavailable":"Telemetria gości niedostępna.",
