@@ -484,9 +484,10 @@ Panel v0.7 additions:
   (read-only) and the journal.
 - Touch targets: the machine-table name links are at least 44 px high.
 
-The only write action in the panel is the per-machine expected-state policy in
-Maszyny, protected by CSRF token and same-origin check. It changes BMS's own
-interpretation, not the machine.
+Panel writes are limited to local BMS settings and expected-state policies.
+Forms require authentication, CSRF protection and a same-origin check. The
+explicit Telegram test sends a message to the configured channel. No panel
+form modifies a monitored machine.
 
 ## 9. Data, retention and backup
 
