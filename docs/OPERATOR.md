@@ -15,12 +15,12 @@ BMS observes and reports. It is read-only towards the monitored infrastructure.
 |---|---|
 | Probe services over HTTP(S) GET, TCP connect, DNS resolve, TLS handshake | Restart, repair, restore, reconfigure or update anything |
 | Read Proxmox VE inventory, backup jobs, backup archives and tasks via HTTP GET | Run commands on hosts (no SSH, no shell, no subprocess) |
-| Read Sentinel Hub `/healthz`, `/api/hosts` and the scoped guest telemetry route via HTTP GET | Depend on Sentinel, a central proxy or any AI service for basic checks |
+| Read Sentinel inventory via the configured read-only MCP tool or legacy GET routes, and scoped guest telemetry via GET | Depend on Sentinel, a central proxy or any AI service for basic checks |
 | Store samples, incidents and a notification outbox in one SQLite file | Use Redis, queues or additional databases |
 | Send Telegram messages and an external watchdog heartbeat (HTTPS POST) | Report missing data as OK — missing data is UNKNOWN or STALE |
 
-The only outbound non-GET requests are the Telegram Bot API and the external
-watchdog ping, and only when those sections are configured.
+Outbound requests are limited to configured read-only source probes, the Sentinel
+MCP session and hosts_list call, Telegram delivery and the external watchdog ping.
 
 ## 2. Requirements
 
@@ -167,18 +167,19 @@ Keys: `source_id`, `origin` (HTTPS), `token_file`, optional `ca_file`,
 health endpoint. A Hub outage makes agent rows UNKNOWN/STALE; it never affects
 service checks or Proxmox data.
 
-`[sentinel]` monitors fleet health (agent online/heartbeat) through `/healthz`
-and an independently authorized fleet inventory endpoint at `/api/hosts`.
-Keep it disabled wherever that inventory contract is unavailable. The guest RAM
-source works independently of the fleet configuration.
-
-**Known dependency (open):** Sentinel BS PR #13 makes `/api/hosts` return 404 by default
-(loopback diagnostics only). No existing Sentinel interface is a compatible BMS contract:
-the MCP endpoint and operator panel use interactive/OAuth-style authentication and expose
-write-capable routes, and the scoped `bms_` token is valid only for the per-host telemetry
-route. Until Sentinel provides a read-only, machine-authenticated fleet inventory, the
-Sentinel section shows "Stan floty: NIEZNANY" (UNKNOWN) with an explicit notice, never OK.
-Do not point `[sentinel]` at an unauthenticated endpoint.
+The legacy transport reads `/healthz` and `/api/hosts`. Sentinel BS normally
+disables the latter. For an authorized machine credential, set
+`inventory_transport = "mcp"` and use the bare HTTPS origin serving `/mcp`.
+BMS initializes a Streamable HTTP session, calls only `hosts_list` with
+`verbose=false`, and closes its own session. It verifies TLS, rejects redirects
+and ignores environment proxies. The source must accept a separately provisioned
+credential with `sentinel:read` and no write scope. This scope may permit other
+read operations at the Hub, so review the credential and network exposure before
+activation. Do not reuse a personal OAuth token or the `bms_` guest telemetry
+bearer. No credential is created by BMS. Verify actual permissions and the
+live inventory from the BMS host before enabling the source. Missing credentials,
+HTTP errors and invalid responses leave fleet state UNKNOWN. Independent source
+checks continue.
 
 ### 4.5a Guest RAM telemetry (`[guest_telemetry]`, optional)
 
@@ -521,3 +522,21 @@ with secrets, tokens or response bodies.
   and restore tests are always NOT_VERIFIED.
 - No database-protocol checks; no custom `Host` header for HTTP checks.
 - Panel timestamps use a fixed time zone set in code.
+
+### Local operator settings
+
+The authenticated Settings page stores local overrides in the BMS SQLite
+metadata table. Check profiles can change polling intervals within their
+existing timeout and freshness bounds, incident confirmation counts,
+dependencies and maintenance end times (UTC). The page also controls sample
+retention and expected states for freshly observed Sentinel agents. Policies
+fixed in the configuration file remain fixed. Invalid dependencies, cycles,
+unknown checks and invalid timing are rejected. Settings survive restart.
+Check targets, credentials, TLS trust and notification destinations remain in
+the protected local configuration. Changes never modify monitored systems.
+
+The Telegram test button sends one real test message after an explicit
+operator action. It is rate limited to one attempt per minute. A successful
+response confirms transport acceptance only. Verify receipt separately.
+The watchdog status remains read-only. Back up the database before upgrades
+and verify rollback compatibility with the prior release.

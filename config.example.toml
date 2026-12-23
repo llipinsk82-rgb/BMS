@@ -57,6 +57,7 @@ retention_interval = 3600.0
 # source_id = "example-sentinel"
 # origin = "https://fixture.invalid"
 # token_file = "credentials/sentinel-token"
+# inventory_transport = "mcp"  # Requires a dedicated sentinel:read bearer and HTTPS /mcp
 # expected_online = []
 # expected_offline = []
 

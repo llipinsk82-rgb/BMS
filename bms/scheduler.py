@@ -1,4 +1,5 @@
 import asyncio
+from copy import deepcopy
 from collections.abc import Awaitable, Callable
 import logging
 import random
@@ -8,6 +9,7 @@ from .config import Settings
 from .models import CheckSpec, Observation, State, utc_now
 from .storage import Store
 from .incidents import validate_policies
+from . import operator_settings
 
 Probe = Callable[[], Awaitable[Observation]]
 log = logging.getLogger(__name__)
@@ -22,7 +24,15 @@ class Scheduler:
         if len(self.checks) != len(checks):
             raise ValueError("duplicate check ID")
         self.incident_policies = validate_policies(settings.incidents, set(self.checks))
-        for spec, _ in checks:
+        self.base_specs = {key: spec for key, (spec, _) in self.checks.items()}
+        self.base_policies = dict(self.incident_policies)
+        self.operator_settings = {"policies": {}, "agents": {}, "retention_days": None}
+        try:
+            data = operator_settings.read(store)
+            self.apply_operator_settings(data)
+        except (ValueError, TypeError, KeyError):
+            log.error("Invalid operator settings; using file configuration")
+        for spec, _ in self.checks.values():
             store.register(spec)
         self.tasks: dict[str, asyncio.Task] = {}
         self.started: dict[str, float] = {}
@@ -31,6 +41,22 @@ class Scheduler:
         self.last_write_monotonic: float | None = None
         self.running = False
         self.failed = False
+        self.next_retention = 0.0
+
+    def apply_operator_settings(self, data, *, persist=False):
+        data = deepcopy(data)
+        specs, policies = operator_settings.validate(
+            data, self.base_specs, self.base_policies, self.settings.sentinel)
+        if persist:
+            operator_settings.write(self.store, data)
+        self.operator_settings = data
+        self.incident_policies.clear()
+        self.incident_policies.update(policies)
+        for key, spec in specs.items():
+            self.checks[key] = (spec, self.checks[key][1])
+            if persist:
+                self.store.register(spec)
+                self.due[key] = min(self.due[key], time.monotonic() + spec.interval)
         self.next_retention = 0.0
 
     async def _execute(self, spec: CheckSpec, probe: Probe):
@@ -71,7 +97,7 @@ class Scheduler:
                 self.started[key] = now
                 self.tasks[key] = asyncio.create_task(self._execute(spec, probe), name=key)
         if now >= self.next_retention:
-            self.store.retention(utc_now() - self.settings.sample_retention_days * 86400,
+            self.store.retention(utc_now() - (self.operator_settings["retention_days"] or self.settings.sample_retention_days) * 86400,
                                  self.settings.sample_limit_per_check)
             self.next_retention = now + self.settings.retention_interval
         self.store.heartbeat(utc_now())

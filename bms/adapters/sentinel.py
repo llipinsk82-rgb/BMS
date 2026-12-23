@@ -27,9 +27,12 @@ class SentinelSettings:
     # Accepted during migration so an older config can still use Proxmox fallback.
     guest_hosts: tuple[tuple[str, str], ...] = ()
     guest_memory_max_age: float = 180
+    inventory_transport: str = "legacy"
 
     def __post_init__(self):
         validate_id(self.source_id)
+        if self.inventory_transport not in ("legacy", "mcp"):
+            raise ValueError("invalid Sentinel inventory transport")
         p=urlsplit(self.origin)
         if p.scheme!="https" or not p.hostname or p.username or p.password or p.path not in ("","/") or p.query or p.fragment:
             raise ValueError("Sentinel origin must be bare HTTPS")
@@ -80,7 +83,7 @@ def normalize_agents(data):
         if key in seen:
             raise ValueError("duplicate agent")
         seen.add(key)
-        name=row.get("hostname")
+        name=row.get("hostname") or row.get("label")
         if not isinstance(name,str) or not 1<=len(name)<=256 or any(ord(c)<32 for c in name):
             raise ValueError("invalid hostname")
         status=row.get("status")
@@ -151,11 +154,16 @@ class SentinelPoll:
             async with httpx.AsyncClient(base_url=cfg.origin.rstrip("/"),verify=context,trust_env=False,
                     follow_redirects=False,timeout=cfg.timeout,transport=self.transport,
                     headers={"Authorization":"Bearer "+self.token}) as client:
-                health=await self._read(client,"/healthz")
-                if not isinstance(health,dict) or health.get("ok") is not True or health.get("service")!="sentinel-bs-hub":
-                    raise ValueError("health_contract")
-                hub_ok=True
-                agents=normalize_agents(await self._read(client,"/api/hosts"))
+                if cfg.inventory_transport == "mcp":
+                    from .sentinel_mcp import list_hosts
+                    agents=normalize_agents(await list_hosts(client))
+                    hub_ok=True
+                else:
+                    health=await self._read(client,"/healthz")
+                    if not isinstance(health,dict) or health.get("ok") is not True or health.get("service")!="sentinel-bs-hub":
+                        raise ValueError("health_contract")
+                    hub_ok=True
+                    agents=normalize_agents(await self._read(client,"/api/hosts"))
             now=utc_now()
             self.store.apply_agent_snapshot(cfg.source_id,agents,now)
             return Observation(State.OK,"sentinel_snapshot_received",{"agents":len(agents)},now)
