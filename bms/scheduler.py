@@ -13,6 +13,7 @@ from . import operator_settings
 
 Probe = Callable[[], Awaitable[Observation]]
 log = logging.getLogger(__name__)
+audit = logging.getLogger("bms.operator")
 
 
 class Scheduler:
@@ -49,6 +50,8 @@ class Scheduler:
             data, self.base_specs, self.base_policies, self.settings.sentinel)
         if persist:
             operator_settings.write(self.store, data)
+            for line in operator_settings.changes(self.operator_settings, data) or ["no effective change"]:
+                audit.info("operator settings saved: %s", line)
         self.operator_settings = data
         self.incident_policies.clear()
         self.incident_policies.update(policies)
