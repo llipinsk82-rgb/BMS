@@ -57,7 +57,7 @@ retention_interval = 3600.0
 # source_id = "example-sentinel"
 # origin = "https://fixture.invalid"
 # token_file = "credentials/sentinel-token"
-# inventory_transport = "mcp"  # Requires a dedicated sentinel:read bearer and HTTPS /mcp
+# inventory_transport = "fleet"  # Scoped bms_fleet_ bearer, private HTTPS /api/bms/v1/fleet
 # expected_online = []
 # expected_offline = []
 

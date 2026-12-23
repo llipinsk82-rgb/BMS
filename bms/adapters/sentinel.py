@@ -31,7 +31,7 @@ class SentinelSettings:
 
     def __post_init__(self):
         validate_id(self.source_id)
-        if self.inventory_transport not in ("legacy", "mcp"):
+        if self.inventory_transport not in ("legacy", "mcp", "fleet"):
             raise ValueError("invalid Sentinel inventory transport")
         p=urlsplit(self.origin)
         if p.scheme!="https" or not p.hostname or p.username or p.password or p.path not in ("","/") or p.query or p.fragment:
@@ -87,7 +87,7 @@ def normalize_agents(data):
         if not isinstance(name,str) or not 1<=len(name)<=256 or any(ord(c)<32 for c in name):
             raise ValueError("invalid hostname")
         status=row.get("status")
-        status=status if status in ("online","offline","reconnecting","revoked") else "unknown"
+        status=status if status in ("online","offline","reconnecting","revoked","disabled") else "unknown"
         version=row.get("agent_version")
         if not isinstance(version,str) or not re.fullmatch(r"[A-Za-z0-9.+_-]{1,100}",version):
             version=None
@@ -112,8 +112,8 @@ def assess_agent(agent, settings, now, *, source_available=True, observed_at=Non
         return State.UNKNOWN,"sentinel_source_unavailable"
     if observed_at is None or not 0<=now-observed_at<settings.stale_after:
         return State.STALE,"sentinel_snapshot_stale"
-    if actual=="revoked":
-        return State.EXPECTED_OFFLINE,"agent_revoked"
+    if actual in ("revoked", "disabled"):
+        return State.EXPECTED_OFFLINE,"agent_revoked" if actual == "revoked" else "agent_disabled"
     if key in settings.expected_offline and actual=="offline":
         return State.EXPECTED_OFFLINE,"expected_offline"
     if key not in settings.expected_online:
@@ -145,7 +145,10 @@ class SentinelPoll:
     async def __call__(self):
         cfg=self.settings
         hub_ok=False
-        if self.token.lower().startswith("bms_"):
+        fleet = cfg.inventory_transport == "fleet"
+        if (fleet and not re.fullmatch(r"bms_fleet_[A-Za-z0-9_-]{43}", self.token)) or (
+            not fleet and self.token.lower().startswith("bms_")
+        ):
             now = utc_now()
             self.store.mark_source_unavailable(cfg.source_id, now)
             return Observation(State.UNKNOWN, "source_credentials_unavailable", observed_at=now)
@@ -154,7 +157,10 @@ class SentinelPoll:
             async with httpx.AsyncClient(base_url=cfg.origin.rstrip("/"),verify=context,trust_env=False,
                     follow_redirects=False,timeout=cfg.timeout,transport=self.transport,
                     headers={"Authorization":"Bearer "+self.token}) as client:
-                if cfg.inventory_transport == "mcp":
+                if fleet:
+                    agents = normalize_agents(await self._read(client, "/api/bms/v1/fleet"))
+                    hub_ok = True
+                elif cfg.inventory_transport == "mcp":
                     from .sentinel_mcp import list_hosts
                     agents=normalize_agents(await list_hosts(client))
                     hub_ok=True
