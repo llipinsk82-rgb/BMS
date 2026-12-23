@@ -95,7 +95,7 @@ def test_panel_forms_auth_csrf_and_retention(tmp_path):
     cfg = Settings(tmp_path / "db", panel=PanelSettings("operator", password))
     scheduler = build_scheduler(cfg, Store(cfg.database))
     auth = ("operator", "fixture-password-long-enough")
-    with TestClient(create_app(scheduler), base_url="https://fixture.invalid") as client:
+    with TestClient(create_app(scheduler), base_url="https://fixture.invalid", headers={"origin": "https://fixture.invalid"}) as client:
         assert client.post("/operator-retention", data={"days": "14"}).status_code == 401
         page = client.get("/settings", auth=auth)
         csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
@@ -117,7 +117,7 @@ def test_policy_forms_and_agent_policy_require_current_identity(tmp_path):
     store = Store(cfg.database)
     scheduler = build_scheduler(cfg, store)
     auth = ("operator", "fixture-password-long-enough")
-    with TestClient(create_app(scheduler), base_url="https://fixture.invalid") as client:
+    with TestClient(create_app(scheduler), base_url="https://fixture.invalid", headers={"origin": "https://fixture.invalid"}) as client:
         page = client.get("/settings", auth=auth)
         csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
         form = dict(csrf=csrf, check_id="fixture", enabled="1", interval="70",
@@ -133,3 +133,31 @@ def test_policy_forms_and_agent_policy_require_current_identity(tmp_path):
         assert client.post("/operator-agent", auth=auth, data=dict(csrf=csrf, host_id="agent-1", state="offline"),
                            follow_redirects=False).status_code == 303
         assert "Offline oczekiwany" in client.get("/settings", auth=auth).text
+
+
+def test_every_post_form_rejects_a_missing_origin(tmp_path):
+    password = tmp_path / "password"
+    password.write_text("fixture-password-long-enough")
+    password.chmod(0o600)
+    cfg = Settings(tmp_path / "db", panel=PanelSettings("operator", password),
+                   sentinel=SentinelSettings("fixture", "https://fixture.invalid", tmp_path / "token"))
+    scheduler = build_scheduler(cfg, Store(cfg.database))
+    auth = ("operator", "fixture-password-long-enough")
+    with TestClient(create_app(scheduler), base_url="https://fixture.invalid") as client:  # no default Origin
+        csrf = re.search(r'name="csrf" value="([^"]+)"', client.get("/settings", auth=auth).text).group(1)
+        forms = {
+            "/operator-retention": {"days": "14"},
+            "/operator-policy": dict(check_id="fixture", enabled="1", interval="70", failures="4",
+                                     recoveries="2", dependencies="", until=""),
+            "/operator-agent": {"host_id": "agent-1", "state": "online"},
+            "/operator-telegram-test": {},
+            "/machine-policy": {"object_id": "fixture/qemu/1", "expected_state": "running"},
+        }
+        for path, fields in forms.items():
+            data = dict(fields, csrf=csrf)
+            assert client.post(path, auth=auth, data=data).status_code == 403, path
+            assert client.post(path, auth=auth, data=data, headers={"origin": "null"}).status_code == 403, path
+            assert client.post(path, auth=auth, data=data, headers={"origin": "https://fixture.invalid:444"}).status_code == 403, path
+        assert scheduler.operator_settings["retention_days"] is None
+        assert client.post("/operator-retention", auth=auth, data={"csrf": csrf, "days": "14"},
+                           headers={"origin": "https://fixture.invalid"}, follow_redirects=False).status_code == 303

@@ -104,7 +104,7 @@ def test_unknown_or_oversized_selection_is_ignored_safely(tmp_path):
 
 def test_policy_form_in_panel_keeps_csrf_and_returns_to_the_machine(tmp_path):
     scheduler,store=build(tmp_path)
-    client=TestClient(create_app(scheduler),base_url="https://fixture.invalid")
+    client=TestClient(create_app(scheduler),base_url="https://fixture.invalid",headers={"origin":"https://fixture.invalid"})
     csrf=re.search(r'name="csrf" value="([^"]+)"',client.get("/machines?m=fixture/qemu/803",auth=AUTH).text).group(1)
     data={"csrf":"wrong","object_id":"fixture/qemu/803","expected_state":"running"}
     assert client.post("/machine-policy",data=data,auth=AUTH).status_code==403

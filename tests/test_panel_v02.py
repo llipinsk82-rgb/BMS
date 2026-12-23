@@ -37,7 +37,7 @@ def build(tmp_path,running=(),offline=(),public_origin=None,services=()):
 
 def test_config_policy_overrides_panel_and_locks_the_form(tmp_path):
     scheduler,store=build(tmp_path,running=(701,702),offline=(703,))
-    client=TestClient(create_app(scheduler),base_url="https://fixture.invalid")
+    client=TestClient(create_app(scheduler),base_url="https://fixture.invalid",headers={"origin":"https://fixture.invalid"})
     ids={"alpha":"fixture/qemu/701","beta":"fixture/lxc/702","gamma":"fixture/lxc/703","delta":"fixture/qemu/704"}
     def row(name):
         page=client.get("/machines?m="+ids[name],auth=AUTH).text

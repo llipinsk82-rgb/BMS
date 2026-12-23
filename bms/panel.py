@@ -1509,7 +1509,7 @@ def install_panel(app,scheduler):
             return None,denied()
         origin=request.headers.get("origin")
         allowed={str(request.base_url).rstrip("/")} | ({cfg.public_origin} if cfg.public_origin else set())
-        if origin is not None and origin not in allowed:
+        if origin not in allowed:
             return None,PlainTextResponse("Odmowa.",status_code=403,headers=HEADERS)
         if request.headers.get("content-type","").split(";")[0]!="application/x-www-form-urlencoded":
             return None,PlainTextResponse("Nieprawidłowe dane.",status_code=400,headers=HEADERS)
@@ -1592,7 +1592,7 @@ def install_panel(app,scheduler):
         if not authorized(request,cfg):return denied()
         origin=request.headers.get("origin")
         allowed={str(request.base_url).rstrip("/")}|({cfg.public_origin} if cfg.public_origin else set())
-        if origin is not None and origin not in allowed:
+        if origin not in allowed:
             return PlainTextResponse("Odmowa.",status_code=403,headers=HEADERS)
         if request.headers.get("content-type","").split(";")[0]!="application/x-www-form-urlencoded":
             return PlainTextResponse("Nieprawidłowe dane.",status_code=400,headers=HEADERS)
