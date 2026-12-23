@@ -119,7 +119,13 @@ def test_duplicate_and_health_endpoint(tmp_path):
             time.sleep(.02)
         assert res.status_code==200
         assert res.json()["monitoring_configured"] is False
-        scheduler.last_write_monotonic=time.monotonic()-10
+        def pause_and_mark_stale():
+            async def paused_tick():
+                await scheduler.stop_event.wait()
+            scheduler.tick=paused_tick
+            scheduler.last_write_monotonic=time.monotonic()-10
+        # Run on the scheduler loop so a concurrent tick cannot refresh the timestamp.
+        client.portal.call(pause_and_mark_stale)
         assert client.get("/healthz").status_code==503
     assert not scheduler.healthy()
 
