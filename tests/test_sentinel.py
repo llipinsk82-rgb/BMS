@@ -64,3 +64,37 @@ def test_missing_credentials_does_not_require_other_sources(tmp_path):
     asyncio.run(scheduler._execute(spec,probe))
     assert store.current("fixture")["state"]=="UNKNOWN"
     assert store.agents("fixture")==[]
+
+
+def test_fleet_transport_is_scoped_and_never_follows_redirects(tmp_path):
+    cfg = SentinelSettings("fleet", "https://fixture.invalid", tmp_path / "token",
+                           inventory_transport="fleet", expected_online=("one",))
+    store = Store(tmp_path / "db")
+    store.register(cfg.spec())
+    token = "bms_fleet_" + "F" * 43
+    requests = []
+    fail = False
+
+    def respond(req):
+        requests.append(req)
+        assert req.method == "GET"
+        assert req.url.path == "/api/bms/v1/fleet"
+        assert req.url.host == "fixture.invalid"
+        assert req.headers["Authorization"] == "Bearer " + token
+        if fail:
+            return httpx.Response(302, headers={"Location": "https://other.invalid"})
+        return httpx.Response(200, json=[dict(host_id="one", hostname="one", status="disabled")])
+
+    async def run():
+        nonlocal fail
+        poll = SentinelPoll(store, cfg, token, transport=httpx.MockTransport(respond))
+        assert (await poll()).state == State.OK
+        row = store.agents(cfg.source_id)[0]
+        assert assess_agent(row, cfg, utc_now(), observed_at=row["observed_at"]) == (State.EXPECTED_OFFLINE, "agent_disabled")
+        fail = True
+        assert (await poll()).state == State.UNKNOWN
+        assert not store.agents(cfg.source_id)[0]["source_available"]
+        for invalid in ("operator", "bms_" + "T" * 43, "bms_fleet_short"):
+            assert (await SentinelPoll(store, cfg, invalid, transport=httpx.MockTransport(respond))()).reason == "source_credentials_unavailable"
+        assert len(requests) == 2
+    asyncio.run(run())
