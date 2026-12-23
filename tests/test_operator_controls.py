@@ -133,3 +133,28 @@ def test_policy_forms_and_agent_policy_require_current_identity(tmp_path):
         assert client.post("/operator-agent", auth=auth, data=dict(csrf=csrf, host_id="agent-1", state="offline"),
                            follow_redirects=False).status_code == 303
         assert "Offline oczekiwany" in client.get("/settings", auth=auth).text
+
+
+def test_settings_lists_failed_and_uncertain_notifications_read_only(tmp_path):
+    password = tmp_path / "password"
+    password.write_text("fixture-password-long-enough")
+    password.chmod(0o600)
+    cfg = Settings(tmp_path / "db", panel=PanelSettings("operator", password),
+                   sentinel=SentinelSettings("fixture", "https://fixture.invalid", tmp_path / "token"))
+    store = Store(cfg.database)
+    scheduler = build_scheduler(cfg, store)
+    auth = ("operator", "fixture-password-long-enough")
+    with TestClient(create_app(scheduler), base_url="https://fixture.invalid") as client:
+        assert "outbox-lista" not in client.get("/settings", auth=auth).text  # nothing to list
+        with store.connection() as db:
+            db.execute("INSERT INTO incidents(id,check_id,opened_at,last_seen_at,closed_at,state,reason) "
+                       "VALUES (1,'fixture',1000,1000,2000,'CRITICAL','x'),(2,'fixture',3000,3000,NULL,'CRITICAL','<b>y</b>')")
+            db.execute("INSERT INTO notification_outbox(incident_id,event,created_at,state,attempts,next_attempt) VALUES "
+                       "(1,'OPEN',1000,'FAILED',1,1000),(2,'OPEN',3000,'UNCERTAIN',1,3000),(2,'RECOVERY',3100,'SENT',1,3100)")
+        text = client.get("/settings", auth=auth).text
+        assert 'id="outbox-lista"' in text and "przyczyna nie jest zapisywana" in text and "wynik wysyłki nieznany" in text
+        assert text.count(" · Telegram · fixture · ") == 2  # SENT row is not listed
+        assert "<b>y</b>" not in text and "To tylko licznik" in text and "nie są wysyłane ponownie" in text
+        assert "<script" not in text
+        assert 'action="/operator-resend' not in text
+    assert [r["state"] for r in __import__("bms.panel", fromlist=["x"]).outbox_recent(scheduler)] == ["UNCERTAIN", "FAILED"]
