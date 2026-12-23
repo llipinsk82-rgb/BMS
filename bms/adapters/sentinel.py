@@ -114,8 +114,14 @@ def assess_agent(agent, settings, now, *, source_available=True, observed_at=Non
         return State.STALE,"sentinel_snapshot_stale"
     if actual in ("revoked", "disabled"):
         return State.EXPECTED_OFFLINE,"agent_revoked" if actual == "revoked" else "agent_disabled"
-    if key in settings.expected_offline and actual=="offline":
-        return State.EXPECTED_OFFLINE,"expected_offline"
+    if key in settings.expected_offline:
+        if actual=="offline":
+            return State.EXPECTED_OFFLINE,"expected_offline"
+        if actual=="online":
+            if heartbeat is None or not 0<=now-heartbeat<settings.heartbeat_max_age:
+                return State.STALE,"agent_heartbeat_stale"
+            return State.WARNING,"agent_unexpected_online"
+        return State.UNKNOWN,"agent_state_unknown"
     if key not in settings.expected_online:
         return State.UNKNOWN,"policy_pending"
     if actual=="offline":
