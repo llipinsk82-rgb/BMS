@@ -15,7 +15,7 @@ BMS observes and reports. It is read-only towards the monitored infrastructure.
 |---|---|
 | Probe services over HTTP(S) GET, TCP connect, DNS resolve, TLS handshake | Restart, repair, restore, reconfigure or update anything |
 | Read Proxmox VE inventory, backup jobs, backup archives and tasks via HTTP GET | Run commands on hosts (no SSH, no shell, no subprocess) |
-| Read Sentinel inventory via the configured read-only MCP tool or legacy GET routes, and scoped guest telemetry via GET | Depend on Sentinel, a central proxy or any AI service for basic checks |
+| Read Sentinel inventory via the scoped fleet GET route, configured read-only MCP tool or legacy GET routes, and scoped guest telemetry via GET | Depend on Sentinel, a central proxy or any AI service for basic checks |
 | Store samples, incidents and a notification outbox in one SQLite file | Use Redis, queues or additional databases |
 | Send Telegram messages and an external watchdog heartbeat (HTTPS POST) | Report missing data as OK — missing data is UNKNOWN or STALE |
 
@@ -183,6 +183,8 @@ Keys: `source_id`, `origin` (HTTPS), `token_file`, optional `ca_file`,
 `expected_offline`. Use a dedicated token that can read only the host list and
 health endpoint. A Hub outage makes agent rows UNKNOWN/STALE; it never affects
 service checks or Proxmox data.
+
+For unattended fleet monitoring, set `inventory_transport = "fleet"` and use the dedicated private HTTPS ingress and a separate `bms_fleet_` bearer (43 URL-safe characters after the prefix). This mode issues only GET `/api/bms/v1/fleet`; it cannot read guest telemetry or invoke MCP. Provision the credential locally with restrictive file permissions; the Hub must have the matching SHA-256 digest configured.
 
 The legacy transport reads `/healthz` and `/api/hosts`. Sentinel BS normally
 disables the latter. For an authorized machine credential, set
