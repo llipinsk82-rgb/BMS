@@ -213,12 +213,10 @@ display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"
 .tm{display:flex;flex-direction:column;gap:5px;width:70px}.tm .mv{text-align:left}
 .na{color:var(--dim);font-size:12px}
 .mtab .strip{align-items:flex-start}.mtab .sc{display:none}.mtab thead .num{width:84px}
-/* meters (detail panel) */
-.meters{display:flex;flex-direction:column;gap:10px}
-.mt{display:grid;grid-template-columns:42px minmax(0,1fr) 46px;align-items:center;gap:10px;font-size:12px;color:var(--muted)}
+/* meters */
 .mv{font:600 12.5px var(--mono);color:var(--soft);text-align:right}
-.mt.none .mv,.tm.none .mv{color:var(--dim);font-weight:500}
-.mt.none .track,.tm.none .track{background:repeating-linear-gradient(90deg,var(--track) 0 4px,transparent 4px 7px)}
+.tm.none .mv{color:var(--dim);font-weight:500}
+.tm.none .track{background:repeating-linear-gradient(90deg,var(--track) 0 4px,transparent 4px 7px)}
 .lv-WARNING .uv,.mv.lv-WARNING{color:var(--warn)}.lv-CRITICAL .uv,.mv.lv-CRITICAL{color:var(--crit)}
 /* usage rows */
 .use{display:flex;flex-direction:column;gap:8px;padding:13px 18px;border-top:1px solid var(--line)}
