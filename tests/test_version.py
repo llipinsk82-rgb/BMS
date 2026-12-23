@@ -6,7 +6,7 @@ from pathlib import Path
 PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 
 
-def test_package_version_is_0_7_1():
+def test_package_version_is_0_8_0():
     version = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["version"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", version)
-    assert version == "0.7.2"
+    assert version == "0.8.0"
